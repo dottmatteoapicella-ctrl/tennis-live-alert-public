@@ -87,6 +87,9 @@ jobs:
             echo "::error::Controllo fallito; dettagli riservati non pubblicati."
             exit 1
           fi
+      - name: Report storico tennis
+        if: always() && steps.orario.outputs.attivo == 'true'
+        run: python tennis_history_report.py
       - name: Cifra stato
         id: encrypt
         if: always() && steps.orario.outputs.attivo == 'true'
