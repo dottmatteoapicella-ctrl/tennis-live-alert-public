@@ -17,10 +17,10 @@ def enrich(state, match, names, favorite, now, save):
     secret = os.environ.get("SPORTSTATS_API_KEY", "").strip()
     if tour not in ("atp", "wta") or not secret:
         return "", None
-    cache = state.setdefault("ranking_cache", {})
+    cache = state.setdefault("ranking_cache_v2", {})
     entry = cache.get(tour, {})
     ts = now.timestamp()
-    if not entry or ts - entry.get("attempt", 0) >= TTL:
+    if not entry or ts - entry.get("attempt", 0) >= (TTL if entry.get("fetched_at") else 86400):
         entry = {"attempt": ts, "rows": []}
         cache[tour] = entry
         save(state)
@@ -30,7 +30,20 @@ def enrich(state, match, names, favorite, now, save):
             payload = response.json()
             if payload.get("success") is not True or not isinstance(payload.get("data"), list):
                 raise ValueError("Invalid ranking response")
-            entry["rows"] = payload["data"]
+            data = payload["data"]
+            print("TENNIS_RANKING schema", tour, sorted(payload), len(data),
+                  [sorted(row) for row in data[:2] if isinstance(row, dict)])
+            for meta in (payload, payload.get("meta"), payload.get("pagination")):
+                if isinstance(meta, dict):
+                    print("TENNIS_RANKING metadata", tour, {k:v for k,v in meta.items() if k in ("total","count","limit","offset","page","total_pages") and type(v) is int})
+            valid = [row for row in data if isinstance(row, dict) and isinstance(row.get("name"), str)
+                     and type(row.get("rank")) is int and row["rank"] > 0
+                     and type(row.get("points")) is int and row["points"] >= 0]
+            print("TENNIS_RANKING valid", tour, len(valid))
+            if len(valid) < 100:
+                print("TENNIS_RANKING incomplete", tour)
+                return "", None
+            entry["rows"] = valid
             entry["fetched_at"] = now.isoformat()
             save(state)
             print("TENNIS_RANKING fetched", tour, len(entry["rows"]))
@@ -43,6 +56,7 @@ def enrich(state, match, names, favorite, now, save):
     for name in names:
         candidates = [r for r in entry["rows"] if isinstance(r, dict) and key(name) and key(r.get("name")) == key(name)]
         if len(candidates) != 1:
+            print("TENNIS_RANKING name_match", tour, len(candidates))
             return "", None
         r = candidates[0]
         if type(r.get("rank")) is not int or r["rank"] <= 0 or type(r.get("points")) is not int or r["points"] < 0:
