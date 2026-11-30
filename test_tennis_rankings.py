@@ -7,7 +7,7 @@ class RankingTests(unittest.TestCase):
     @patch.dict("os.environ", {"SPORTSTATS_API_KEY":"fake"})
     @patch("tennis_rankings.requests.get")
     def test_cache(self, get):
-        get.return_value.json.return_value = {"success":True,"data":[{"name":"A One","rank":12,"points":500},{"name":"B Two","rank":85,"points":100}]}
+        get.return_value.json.return_value = {"success":True,"data":[{"name":"A One","rank":12,"points":500},{"name":"B Two","rank":85,"points":100}] + [{"name":f"Player {i}","rank":i+100,"points":10} for i in range(98)]}
         state = {}
         now = datetime.now(timezone.utc)
         args = (state, {"tour":"atp"}, ["One A","B Two"], 0, now, Mock())
