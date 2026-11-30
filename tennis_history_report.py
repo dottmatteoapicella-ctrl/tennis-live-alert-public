@@ -51,6 +51,7 @@ def report(state):
         except (KeyError, ValueError, TypeError):
             pass
     print("TENNIS_HISTORY:", json.dumps(dict(first=min(dates,default=None),last=max(dates,default=None),dated=len(dates),**summary(rows))))
+    print("TENNIS_FORM_ARCHIVE:", len(state.get("observed_form", {})))
     print("TENNIS_FAVORITES:", json.dumps(favorite_statistics(state)))
     for kind in ("favorito_primo_set","rimonta_terzo_set","break_recovery"):
         subset = [r for r in rows if r.get("alert_type") == kind]
@@ -62,6 +63,15 @@ def report(state):
             buckets[i].append(r)
         for i,b in enumerate(buckets):
             print("TENNIS_ODDS:", json.dumps(dict(strategy=kind,band=i,**summary(b))))
+        form_bands = [[] for _ in range(6)]
+        for r in subset:
+            form = r.get("form") or {}
+            gap = form.get("gap")
+            complete = len(form.get("players", [])) == 2 and all(p.get("sample")==10 for p in form["players"])
+            i = 5 if not complete or gap is None else next((i for i,b in enumerate((10,20,40,60)) if gap<=b),4)
+            form_bands[i].append(r)
+        for i,b in enumerate(form_bands):
+            print("TENNIS_FORM_REPORT:", json.dumps(dict(strategy=kind,band=i,**summary(b))))
         bands = [[] for _ in range(7)]
         for r in subset:
             gap = (r.get("ranking") or {}).get("gap")
