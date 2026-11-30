@@ -100,6 +100,8 @@ def retired_final(match):
 
 
 def update_from_matches(state, matches, token, chat_id):
+    import tennis_form
+    tennis_form.observe(state, matches, datetime.now(timezone.utc))
     by_id = {str(m["id"]): m for m in matches if isinstance(m, dict) and m.get("id") is not None}
     updated = 0
     counts = dict(pending=0, missing_match=0, player_mismatch=0, unverified_result=0, invalid_record=0, edit_failed=0)
