@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import requests
 import api_monitor
 import tennis_rankings
+import tennis_form
 
 
 LIVE_URL = "https://api.livetennisapi.com/api/public/v1/matches"
@@ -532,6 +533,8 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
             continue
         suffix, ranking = tennis_rankings.enrich(state, match, names, side, now, save_state)
         message += suffix
+        form_text, form = tennis_form.enrich(state, match, names, now)
+        message += form_text
         try:
             message_id = send_telegram(token, chat_id, message)
         except (requests.RequestException, ValueError):
@@ -541,7 +544,7 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
             continue
         state["telegram_alerts"][aid] = dict(match_id=mid, alert_type="break_recovery",
             message_id=message_id, text=message, players=list(names), favorite_idx=side,
-            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking)
+            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking, form=form)
         state["sent"][aid] = now.isoformat()
         save_state(state)
 
@@ -896,6 +899,8 @@ def main():
             if not dry_run:
                 suffix, ranking = tennis_rankings.enrich(state, match, names, fav_idx, now, save_state)
                 message += suffix
+                form_text, form = tennis_form.enrich(state, match, names, now)
+                message += form_text
                 message_id = send_telegram(
                     token,
                     chat_id,
@@ -911,6 +916,7 @@ def main():
                         "favorite_idx": fav_idx if alert_type == "favorito_primo_set" else None,
                         "first_set_winner_idx": first,
                         "ranking": ranking,
+                        "form": form,
                         "created_at": now.isoformat(),
                         "finalized": False,
                     }
