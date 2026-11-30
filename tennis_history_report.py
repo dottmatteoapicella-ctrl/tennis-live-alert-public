@@ -62,6 +62,13 @@ def report(state):
             buckets[i].append(r)
         for i,b in enumerate(buckets):
             print("TENNIS_ODDS:", json.dumps(dict(strategy=kind,band=i,**summary(b))))
+        bands = [[] for _ in range(7)]
+        for r in subset:
+            gap = (r.get("ranking") or {}).get("gap")
+            i = 6 if type(gap) is not int or gap < 0 else next((i for i,b in enumerate((10,25,50,100,200)) if gap <= b),5)
+            bands[i].append(r)
+        for i,b in enumerate(bands):
+            print("TENNIS_RANKING_REPORT:", json.dumps(dict(strategy=kind,band=i,**summary(b))))
 
 if __name__ == "__main__":
     path = Path("tennis_stato_nuovo.json")
