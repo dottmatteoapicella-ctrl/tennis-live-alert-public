@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 import api_monitor
+import tennis_rankings
 
 
 LIVE_URL = "https://api.livetennisapi.com/api/public/v1/matches"
@@ -529,6 +530,8 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
         print("ALERT:", aid)
         if dry_run:
             continue
+        suffix, ranking = tennis_rankings.enrich(state, match, names, side, now, save_state)
+        message += suffix
         try:
             message_id = send_telegram(token, chat_id, message)
         except (requests.RequestException, ValueError):
@@ -538,7 +541,7 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
             continue
         state["telegram_alerts"][aid] = dict(match_id=mid, alert_type="break_recovery",
             message_id=message_id, text=message, players=list(names), favorite_idx=side,
-            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False)
+            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking)
         state["sent"][aid] = now.isoformat()
         save_state(state)
 
@@ -891,6 +894,8 @@ def main():
             )
 
             if not dry_run:
+                suffix, ranking = tennis_rankings.enrich(state, match, names, fav_idx, now, save_state)
+                message += suffix
                 message_id = send_telegram(
                     token,
                     chat_id,
@@ -905,6 +910,7 @@ def main():
                         "players": list(names),
                         "favorite_idx": fav_idx if alert_type == "favorito_primo_set" else None,
                         "first_set_winner_idx": first,
+                        "ranking": ranking,
                         "created_at": now.isoformat(),
                         "finalized": False,
                     }
