@@ -45,6 +45,7 @@ jobs:
       - name: Controlla partite
         if: steps.orario.outputs.attivo == 'true'
         env:
+          SPORTSTATS_API_KEY: ${{ secrets.SPORTSTATS_API_KEY }}
           TENNIS_API_KEY: ${{ secrets.TENNIS_API_KEY }}
           MOVIODDS_API_KEY: ${{ secrets.MOVIODDS_API_KEY }}
           TENNIS_DRY_RUN: '0'
