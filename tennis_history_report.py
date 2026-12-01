@@ -40,8 +40,38 @@ def summary(rows):
     n = counts["success"] + counts["failure"]
     return dict(alerts=len(rows), **counts, success_pct=round(100*counts["success"]/n,2) if n else None)
 
+def favorite_comeback_report(rows):
+    groups = {}
+    seen = set()
+    for r in rows:
+        if r.get("alert_type") != "favorito_primo_set":
+            continue
+        mid = r.get("match_id")
+        fav = r.get("favorite_idx")
+        if not mid or mid in seen or fav not in (0,1) or r.get("first_set_winner_idx") != 1-fav:
+            continue
+        seen.add(mid)
+        tour = str(r.get("tour") or "").lower()
+        if tour not in ("atp","challenger","wta"):
+            tour = "unknown"
+        surface = str(r.get("surface") or "unknown").lower()
+        q = odds(r)
+        band = "unknown" if q is None else str(next((b for b in (1.2,1.4,1.6,1.8,2.0) if q<=b), "2.0+"))
+        gap = (r.get("ranking") or {}).get("gap")
+        rank = "unknown" if type(gap) is not int or gap<0 else str(next((b for b in (10,25,50,100,200) if gap<=b),"200+"))
+        winner = r.get("winner_idx")
+        result = ("pending" if not r.get("finalized") else "neutral" if r.get("neutral_reason")=="retired" else "unknown" if winner not in (0,1) else "success" if winner==fav else "failure")
+        for dimension, value in (("total","all"),("odds",band),("surface",surface),("ranking",rank)):
+            key = (tour,dimension,value)
+            counts = groups.setdefault(key,dict(success=0,failure=0,pending=0,neutral=0,unknown=0))
+            counts[result] += 1
+    for (tour,dimension,value), counts in sorted(groups.items()):
+        n = counts["success"]+counts["failure"]
+        print("TENNIS_FAVORITE_COMEBACK:",json.dumps(dict(tour=tour,dimension=dimension,band=value,alerts=sum(counts.values()),**counts,success_pct=round(100*counts["success"]/n,2) if n else None)))
+
 def report(state):
     rows = [r for r in state.get("telegram_alerts", {}).values() if r.get("message_id")]
+    favorite_comeback_report(rows)
     dates = []
     for r in rows:
         try:
