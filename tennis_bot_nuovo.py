@@ -12,6 +12,7 @@ import requests
 import api_monitor
 import tennis_rankings
 import tennis_form
+import tennis_matchstat_enrich
 
 
 LIVE_URL = "https://api.livetennisapi.com/api/public/v1/matches"
@@ -535,6 +536,8 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
         message += suffix
         form_text, form = tennis_form.enrich(state, match, names, now)
         message += form_text
+        ms_text, ms_stats = tennis_matchstat_enrich.enrich(state, match, names, now, save_state)
+        message += ms_text
         try:
             message_id = send_telegram(token, chat_id, message)
         except (requests.RequestException, ValueError):
@@ -544,7 +547,7 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
             continue
         state["telegram_alerts"][aid] = dict(match_id=mid, alert_type="break_recovery",
             message_id=message_id, text=message, players=list(names), favorite_idx=side,
-            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking, form=form)
+            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking, form=form, matchstat=ms_stats)
         state["sent"][aid] = now.isoformat()
         save_state(state)
 
@@ -902,6 +905,8 @@ def main():
                 message += suffix
                 form_text, form = tennis_form.enrich(state, match, names, now)
                 message += form_text
+                ms_text, ms_stats = tennis_matchstat_enrich.enrich(state, match, names, now, save_state)
+                message += ms_text
                 message_id = send_telegram(
                     token,
                     chat_id,
@@ -920,6 +925,7 @@ def main():
                         "surface": str(match.get("surface") or "unknown").lower(),
                         "ranking": ranking,
                         "form": form,
+                        "matchstat": ms_stats,
                         "created_at": now.isoformat(),
                         "finalized": False,
                     }
