@@ -21,3 +21,18 @@ class SharedStatsTests(unittest.TestCase):
     def test_wrong_winner(self):
         self.rows[0]["match_winner"]=99
         self.assertIsNone(summarize(self.rows,"Player A",self.now))
+
+    def test_court_and_h2h(self):
+        a=summarize(self.rows,"Player A",self.now)
+        b=summarize(self.rows,"Player B",self.now)
+        self.assertEqual(a["by_court"]["1"]["matches"],12)
+        self.assertEqual(compare(a,b)["h2h_favorite_sample"]["wins"],9)
+    def test_comeback(self):
+        self.rows[3]["result"]="4-6 6-2 6-3"
+        self.rows[0]["result"]="4-6 3-6"
+        a=summarize(self.rows,"Player A",self.now)
+        self.assertEqual(a["comebacks"]["matches"],2)
+        self.assertEqual(a["comebacks"]["win_pct"],50)
+    def test_inconsistent_score(self):
+        self.rows[3]["result"]="4-6 2-6"
+        self.assertEqual(summarize(self.rows,"Player A",self.now)["comebacks"]["matches"],0)
