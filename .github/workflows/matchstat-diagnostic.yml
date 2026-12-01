@@ -32,6 +32,13 @@ jobs:
                           raise SystemExit("Unexpected or empty results")
                       print(tour,name,"HTTP",r.status,"rows",len(rows),"fields",sorted(rows[0].keys()))
                       print("Dates",str(rows[0].get("date"))[:30],str(rows[-1].get("date"))[:30])
+                      from collections import Counter
+                      print("Result types",dict(Counter(str(x.get("result_type")) for x in rows)))
+                      print("Winner values",dict(Counter(str(x.get("match_winner")) for x in rows)))
+                      print("Unique matches",len({str(x.get("matchId")) for x in rows}))
+                      print("Tournaments",sorted({str(x.get("tournament"))[:160] for x in rows}))
+                      for x in rows[:12]:
+                          print("RESULT",json.dumps({k:x.get(k) for k in ("date","matchId","player1","player1Id","player2","player2Id","match_winner","result_type","result","tournament","odd1","odd2")},ensure_ascii=False)[:1800])
                       for h in ("x-ratelimit-requests-limit","x-ratelimit-requests-remaining","x-ratelimit-requests-reset"):
                           v=r.headers.get(h,"")
                           if v.isdigit(): print(h,v)
