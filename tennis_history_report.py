@@ -72,6 +72,8 @@ def favorite_comeback_report(rows):
 def report(state):
     rows = [r for r in state.get("telegram_alerts", {}).values() if r.get("message_id")]
     favorite_comeback_report(rows)
+    from tennis_t5 import report as t5_report
+    print('TENNIS_T5_SHADOW:', json.dumps(t5_report(state)))
     dates = []
     for r in rows:
         try:
