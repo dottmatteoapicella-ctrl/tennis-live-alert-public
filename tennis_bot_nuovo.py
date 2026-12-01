@@ -12,6 +12,7 @@ import requests
 import api_monitor
 import tennis_rankings
 import tennis_form
+import tennis_t5
 
 
 LIVE_URL = "https://api.livetennisapi.com/api/public/v1/matches"
@@ -902,6 +903,8 @@ def main():
                 message += suffix
                 form_text, form = tennis_form.enrich(state, match, names, now)
                 message += form_text
+                t5 = alert_type == "favorito_primo_set" and tennis_t5.eligible(info.get("odds", {}).get(info.get("favorite")), fav_idx, first) and len(p1)==2
+                t5_quote = tennis_t5.live_quote(odds_matches, names, 1-fav_idx, name_matches) if t5 else None
                 message_id = send_telegram(
                     token,
                     chat_id,
@@ -916,6 +919,9 @@ def main():
                         "players": list(names),
                         "favorite_idx": fav_idx if alert_type == "favorito_primo_set" else None,
                         "first_set_winner_idx": first,
+                        "t5_shadow": t5,
+                        "t5_live_quote": t5_quote,
+                        "t5_quote_observed_at": now.isoformat() if t5_quote is not None else None,
                         "tour": str(match.get("tour") or "").lower(),
                         "surface": str(match.get("surface") or "unknown").lower(),
                         "ranking": ranking,
