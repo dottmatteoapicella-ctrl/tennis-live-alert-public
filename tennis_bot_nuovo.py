@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import requests
 import api_monitor
 import tennis_rankings
+import tennis_t5
 import tennis_form
 import tennis_matchstat_enrich
 
@@ -921,6 +922,7 @@ def main():
                         "players": list(names),
                         "favorite_idx": fav_idx if alert_type == "favorito_primo_set" else None,
                         "first_set_winner_idx": first,
+                        "t5_shadow": alert_type == "favorito_primo_set" and tennis_t5.eligible(info.get("odds", {}).get(info.get("favorite")), fav_idx, first),
                         "tour": str(match.get("tour") or "").lower(),
                         "surface": str(match.get("surface") or "unknown").lower(),
                         "ranking": ranking,
