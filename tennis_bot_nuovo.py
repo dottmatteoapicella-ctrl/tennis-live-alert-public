@@ -686,6 +686,7 @@ def main():
         raise
     print("Partite live valide:", len(live))
 
+    tennis_rankings.refresh(state, datetime.now(UTC), save_state)
     odds_matches = get_odds_matches(odds_key)
 
     print("Partite MoviOdds:", len(odds_matches))
@@ -897,7 +898,7 @@ def main():
             )
 
             if not dry_run:
-                suffix, ranking = tennis_rankings.enrich(state, match, names, fav_idx, now, save_state)
+                suffix, ranking = tennis_rankings.enrich(state, match, names, fav_idx if alert_type == "favorito_primo_set" else None, now, save_state)
                 message += suffix
                 form_text, form = tennis_form.enrich(state, match, names, now)
                 message += form_text
