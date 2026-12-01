@@ -915,6 +915,8 @@ def main():
                         "players": list(names),
                         "favorite_idx": fav_idx if alert_type == "favorito_primo_set" else None,
                         "first_set_winner_idx": first,
+                        "tour": str(match.get("tour") or "").lower(),
+                        "surface": str(match.get("surface") or "unknown").lower(),
                         "ranking": ranking,
                         "form": form,
                         "created_at": now.isoformat(),
