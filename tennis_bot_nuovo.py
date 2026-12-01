@@ -905,6 +905,8 @@ def main():
                 message += form_text
                 t5 = alert_type == "favorito_primo_set" and tennis_t5.eligible(info.get("odds", {}).get(info.get("favorite")), fav_idx, first) and len(p1)==2
                 t5_quote = tennis_t5.live_quote(odds_matches, names, 1-fav_idx, name_matches) if t5 else None
+                if t5:
+                    message += tennis_t5.telegram_label(t5_quote)
                 message_id = send_telegram(
                     token,
                     chat_id,

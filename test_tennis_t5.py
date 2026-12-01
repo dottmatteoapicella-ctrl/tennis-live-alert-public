@@ -21,3 +21,9 @@ class T5Tests(unittest.TestCase):
         self.assertEqual(s["verified"],2)
         self.assertEqual(s["priced_verified"],1)
         self.assertEqual(s["roi_pct"],50)
+
+    def test_telegram_label(self):
+        from tennis_t5 import telegram_label
+        self.assertIn("T5",telegram_label(1.45))
+        self.assertIn("1.45",telegram_label(1.45))
+        self.assertIn("non disponibile",telegram_label(None))
