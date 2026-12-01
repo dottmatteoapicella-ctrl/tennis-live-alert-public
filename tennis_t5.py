@@ -41,3 +41,8 @@ def report(state):
     priced=[(outcome(r),r.get("t5_live_quote")) for r in rows if outcome(r) in ("success","failure")]
     priced=[(o,q) for o,q in priced if type(q) in (int,float) and isfinite(q) and q>1]
     return dict(alerts=len(rows),verified=n,**counts,success_pct=100*counts["success"]/n if n else None,break_even=n/counts["success"] if counts["success"] else None,priced_verified=len(priced),roi_pct=100*sum(q-1 if o=="success" else -1 for o,q in priced)/len(priced) if priced else None)
+
+
+def telegram_label(quote):
+    price = f"{quote:.2f}" if type(quote) in (int,float) and isfinite(quote) and quote>1 else "non disponibile"
+    return "\n\n🎯 T5 – Conferma dello sfavorito (Shadow)\nQuota live sfavorito: " + price
