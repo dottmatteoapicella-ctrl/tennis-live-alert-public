@@ -188,6 +188,8 @@ def update_from_matches(state, matches, token, chat_id):
             print("Aggiornamento Telegram tennis fallito:", record.get("match_id"), type(exc).__name__)
             continue
         record["winner_idx"] = winner
+        if kind == "rimonta_terzo_set":
+            record["final_sets"] = sets
         record["finalized"] = True
         record["result_marker"] = marker
         updated += 1

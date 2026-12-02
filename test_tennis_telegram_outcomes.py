@@ -53,6 +53,7 @@ class OutcomeTests(unittest.TestCase):
         state={"telegram_alerts":{"x":record("rimonta_terzo_set",first=0)}}
         self.assertEqual(outcomes.update_from_matches(state,[match([[6,3,3],[4,6,6]])],"t","c"),1)
         self.assertIn("❌",post.call_args.kwargs["data"]["text"])
+        self.assertEqual(state["telegram_alerts"]["x"]["final_sets"], [1, 2])
 
 if __name__ == "__main__":
     unittest.main()
