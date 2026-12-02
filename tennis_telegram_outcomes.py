@@ -99,6 +99,41 @@ def retired_final(match):
             and (match.get("score") or {}).get("stale") is not True)
 
 
+def recover_final_sets(state, matches):
+    """Fill verified scores for past T2 alerts without editing Telegram."""
+    from tennis_bot_nuovo import set_winner
+
+    by_id = {str(match["id"]): match for match in matches if match.get("id") is not None}
+    recovered = 0
+    for record in state.get("telegram_alerts", {}).values():
+        if (record.get("alert_type") != "rimonta_terzo_set" or not record.get("message_id")
+                or not record.get("finalized") or record.get("neutral_reason")
+                or record.get("final_sets") is not None):
+            continue
+        match = by_id.get(str(record.get("match_id")))
+        if match is None:
+            continue
+        players = match.get("players") or {}
+        if not isinstance(players, dict):
+            continue
+        pair = [players.get(side) for side in ("p1", "p2")]
+        if not all(isinstance(player, dict) for player in pair):
+            continue
+        if [player.get("name") for player in pair] != record.get("players"):
+            continue
+        verified = result_of(match)
+        if verified is None or verified[0] != record.get("winner_idx"):
+            continue
+        home, away = match["score"]["games"]
+        first = set_winner(int(home[0]), int(away[0]))
+        second = set_winner(int(home[1]), int(away[1]))
+        if first != record.get("first_set_winner_idx") or first == second:
+            continue
+        record["final_sets"] = verified[1]
+        recovered += 1
+    return recovered
+
+
 def update_from_matches(state, matches, token, chat_id):
     import tennis_form
     tennis_form.observe(state, matches, datetime.now(timezone.utc))
