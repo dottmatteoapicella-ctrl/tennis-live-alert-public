@@ -687,7 +687,9 @@ def main():
         raise
     print("Partite live valide:", len(live))
 
-    tennis_rankings.refresh(state, datetime.now(UTC), save_state)
+    ranking_now = datetime.now(UTC)
+    tennis_rankings.refresh(state, ranking_now, save_state)
+    tennis_rankings.report_live_coverage(state, ((match, players_of(match)) for match in live), ranking_now)
     odds_matches = get_odds_matches(odds_key)
 
     print("Partite MoviOdds:", len(odds_matches))

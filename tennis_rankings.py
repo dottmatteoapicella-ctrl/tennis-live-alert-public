@@ -1,6 +1,9 @@
+import json
 import os
 import re
 import unicodedata
+from collections import Counter
+
 import requests
 
 URL = "https://api.sportstatsapi.com/api/v1/tennis/rankings"
@@ -108,35 +111,92 @@ def refresh(state, now, save):
         save(state)
         return
 
-def enrich(state, match, names, favorite, now, save):
+def ranking_tour(match):
     tour = str(match.get("tour") or "").strip().lower()
     if tour in ("challenger","challenger men","atp challenger"):
-        tour = "atp"
-    elif tour in ("challenger women","wta challenger"):
-        tour = "wta"
-    if tour not in ("atp", "wta"):
+        return "atp"
+    if tour in ("challenger women","wta challenger"):
+        return "wta"
+    return tour if tour in ("atp", "wta") else "unknown"
+
+
+def ranking_source(state, tour, now):
+    entry = state.get("ranking_cache_v3", {}).get(tour, {})
+    ts = now.timestamp()
+    if entry.get("fetched_at") and ts - entry.get("completed_ts", 0) < TTL * 2:
+        return entry["rows"], entry["fetched_at"], False
+    if entry.get("work_fetched_at") and ts - entry.get("work_started_ts", 0) < TTL:
+        return entry["work"], entry["work_fetched_at"], True
+    return None
+
+
+def index_players(rows):
+    index = {}
+    for row in rows:
+        if isinstance(row, dict):
+            index.setdefault(key(row.get("name")), []).append(row)
+    return index
+
+
+def match_player(index, player_key):
+    candidates = index.get(player_key, ()) if player_key else ()
+    if len(candidates) != 1:
+        return None, "ambiguous" if candidates else "missing"
+    row = candidates[0]
+    if not valid_player(row):
+        return None, "invalid_ranking"
+    return {"rank": row["rank"], "points": row["points"]}, "matched"
+
+
+def report_live_coverage(state, matches_and_names, now):
+    """Log match counts and the number of matches affected by each reason."""
+    indexes = {}
+    for tour in ("atp", "wta"):
+        source = ranking_source(state, tour, now)
+        if source is not None:
+            indexes[tour] = index_players(source[0])
+
+    coverage = {}
+    for match, names in matches_and_names:
+        tour = ranking_tour(match)
+        counts = coverage.setdefault(tour, {"matches": 0, "matched_2": 0, "matched_1": 0,
+                                            "matched_0": 0, "reasons": Counter()})
+        counts["matches"] += 1
+        keys = [key(name) for name in (names or ())]
+        if tour == "unknown":
+            reasons = ["unsupported_tour"]
+        elif tour not in indexes:
+            reasons = ["cache_unavailable"]
+        elif len(keys) != 2 or (keys[0] and keys[0] == keys[1]):
+            reasons = ["invalid_pair"]
+        else:
+            reasons = [match_player(indexes[tour], player_key)[1] for player_key in keys]
+        counts[f"matched_{reasons.count('matched')}"] += 1
+        counts["reasons"].update(set(reasons) - {"matched"})
+    print("TENNIS_RANKING metadata live_coverage", json.dumps(coverage, sort_keys=True))
+
+
+def enrich(state, match, names, favorite, now, save):
+    tour = ranking_tour(match)
+    if tour == "unknown":
         print("TENNIS_RANKING name_match unknown unsupported_tour")
         return "", None
-    entry = state.get("ranking_cache_v3",{}).get(tour,{})
-    ts = now.timestamp()
-    partial = not (entry.get("fetched_at") and ts - entry.get("completed_ts", 0) < TTL * 2)
-    if partial and not (entry.get("work_fetched_at") and ts - entry.get("work_started_ts", 0) < TTL):
-        print("TENNIS_RANKING name_match", tour or "unknown", "cache_unavailable")
+    source = ranking_source(state, tour, now)
+    if source is None:
+        print("TENNIS_RANKING name_match", tour, "cache_unavailable")
         return "", None
-    rows = entry["work"] if partial else entry["rows"]
-    fetched_at = entry["work_fetched_at"] if partial else entry["fetched_at"]
+    rows, fetched_at, partial = source
+    keys = [key(name) for name in names]
+    if len(keys) != 2 or keys[0] == keys[1]:
+        return "", None
+    index = index_players(rows)
     found = []
-    for name in names:
-        candidates = [r for r in rows if isinstance(r, dict) and key(name) and key(r.get("name")) == key(name)]
-        if len(candidates) != 1:
-            print("TENNIS_RANKING name_match", tour, "ambiguous" if candidates else "missing")
+    for player_key in keys:
+        ranking, reason = match_player(index, player_key)
+        if ranking is None:
+            print("TENNIS_RANKING name_match", tour, reason)
             return "", None
-        r = candidates[0]
-        if type(r.get("rank")) is not int or r["rank"] <= 0 or type(r.get("points")) is not int or r["points"] < 0:
-            return "", None
-        found.append({"rank":r["rank"], "points":r["points"]})
-    if len(found) != 2 or key(names[0]) == key(names[1]):
-        return "", None
+        found.append(ranking)
     gap = abs(found[0]["rank"] - found[1]["rank"])
     points = abs(found[0]["points"] - found[1]["points"])
     better = found[favorite]["rank"] < found[1-favorite]["rank"] if favorite in (0,1) else None
