@@ -667,7 +667,9 @@ def main():
 
     state = load_state()
 
-    local = datetime.now(UTC).astimezone(ZoneInfo("Europe/Rome"))
+    ranking_now = datetime.now(UTC)
+    tennis_rankings.refresh(state, ranking_now, save_state)
+    local = ranking_now.astimezone(ZoneInfo("Europe/Rome"))
     if not 8 <= local.hour < 23:
         recover_results(state, [], live_key, token, chat_id, os.environ.get("TENNIS_DRY_RUN", "1").strip() != "0")
         save_state(state)
@@ -687,8 +689,6 @@ def main():
         raise
     print("Partite live valide:", len(live))
 
-    ranking_now = datetime.now(UTC)
-    tennis_rankings.refresh(state, ranking_now, save_state)
     tennis_rankings.report_live_coverage(state, ((match, players_of(match)) for match in live), ranking_now)
     odds_matches = get_odds_matches(odds_key)
 
