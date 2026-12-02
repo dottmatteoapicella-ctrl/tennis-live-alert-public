@@ -41,9 +41,42 @@ class RankingTests(unittest.TestCase):
         for i in range(8):
             refresh(state,now+timedelta(minutes=15*i),Mock())
         self.assertEqual(get.call_count,8)
-        self.assertEqual([x.kwargs["params"]["offset"] for x in get.call_args_list],[0,500,1000,1500]*2)
+        params = [x.kwargs["params"] for x in get.call_args_list]
+        self.assertEqual([p["offset"] for p in params], [0, 0, 500, 500, 1000, 1000, 1500, 1500])
+        self.assertEqual([p["tour"] for p in params], ["atp", "wta"] * 4)
         self.assertEqual(len(state["ranking_cache_v3"]["atp"]["rows"]),2000)
         self.assertEqual(len(state["ranking_cache_v3"]["wta"]["rows"]),2000)
         self.assertEqual(enrich(state,{"tour":"challenger"},["Player 0","Player 1999"],0,now+timedelta(hours=2),Mock())[1]["gap"],1999)
         refresh(state,now+timedelta(hours=3),Mock())
         self.assertEqual(get.call_count,8)
+
+    @patch.dict("os.environ", {"SPORTSTATS_API_KEY": "fake"})
+    @patch("tennis_rankings.requests.get")
+    def test_retains_partial_page_and_continues_other_tour_after_invalid_page(self, get):
+        state = {}
+        save = Mock()
+        now = datetime(2026, 12, 2, 8, tzinfo=timezone.utc)
+        first_page = [{"name": f"Player {rank}", "rank": rank, "points": 100} for rank in range(1, 101)]
+        second_page = [{"name": f"Player {rank}", "rank": rank, "points": 50} for rank in range(101, 201)]
+
+        def response(data):
+            page = Mock()
+            page.headers = {}
+            page.json.return_value = {"success": True, "meta": {"total": 200}, "data": data}
+            return page
+
+        get.side_effect = [response(data) for data in (first_page, first_page, first_page, second_page, second_page)]
+        for i in range(4):
+            refresh(state, now + timedelta(minutes=15 * i), save)
+
+        cache = state["ranking_cache_v3"]
+        self.assertEqual(cache["atp"]["work"], first_page)
+        self.assertEqual(len(cache["wta"]["rows"]), 200)
+        text, ranking = enrich(state, {"tour": "atp"}, ["Player 1", "Player 2"], 0, now, save)
+        self.assertTrue(ranking["partial"])
+        self.assertIn("ATP (parziale)", text)
+        self.assertEqual(enrich(state, {"tour": "atp"}, ["Player 1", "Player 101"], 0, now, save), ("", None))
+        refresh(state, now + timedelta(days=1, hours=1), save)
+        self.assertEqual(get.call_args.kwargs["params"]["offset"], 100)
+        self.assertEqual(len(cache["atp"]["rows"]), 200)
+        self.assertNotIn("work", cache["atp"])
