@@ -5,8 +5,32 @@ from contextlib import redirect_stdout
 from unittest.mock import patch, Mock
 from datetime import datetime, timezone, timedelta
 from tennis_rankings import enrich, refresh, report_live_coverage
+import tennis_bot_nuovo
 
 class RankingTests(unittest.TestCase):
+    def test_main_refreshes_rankings_when_live_budget_is_exhausted(self):
+        state = {}
+        env = dict.fromkeys(
+            ("TENNIS_API_KEY", "MOVIODDS_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"),
+            "fake",
+        )
+        now = datetime(2026, 12, 2, 20, tzinfo=timezone.utc)
+        with (
+            patch.dict("os.environ", env),
+            patch.object(tennis_bot_nuovo, "load_state", return_value=state),
+            patch.object(tennis_bot_nuovo, "save_state") as save,
+            patch.object(tennis_bot_nuovo, "datetime", wraps=datetime) as clock,
+            patch.object(tennis_bot_nuovo, "reserve_tennis_request", return_value=False) as reserve,
+            patch.object(tennis_bot_nuovo, "get_live") as get_live,
+            patch.object(tennis_bot_nuovo, "recover_results"),
+            patch.object(tennis_bot_nuovo.tennis_rankings, "refresh") as refresh_rankings,
+        ):
+            clock.now.return_value = now
+            tennis_bot_nuovo.main()
+            refresh_rankings.assert_called_once_with(state, now, save)
+            reserve.assert_called_once()
+            get_live.assert_not_called()
+
     @patch.dict("os.environ", {"SPORTSTATS_API_KEY":"fake"})
     @patch("tennis_rankings.requests.get")
     def test_cache(self, get):
