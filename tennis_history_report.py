@@ -79,18 +79,89 @@ def favorite_comeback_report(rows):
         n = counts["success"]+counts["failure"]
         print("TENNIS_FAVORITE_COMEBACK:",json.dumps(dict(tour=tour,dimension=dimension,band=value,alerts=sum(counts.values()),**counts,success_pct=round(100*counts["success"]/n,2) if n else None)))
 
+def deciding_set_tour(record):
+    tour = str(record.get("tour") or "").lower()
+    if tour in {"atp", "wta", "challenger"}:
+        return tour
+    title = re.search(r"^🏆 (.+)$", record.get("text") or "", re.M)
+    if title:
+        if re.match(r"(?:ATP[ -]+)?Challenger\b", title[1], re.I):
+            return "challenger"
+        if re.match(r"WTA\b", title[1], re.I):
+            return "wta"
+        if re.match(r"ATP\b", title[1], re.I):
+            return "atp"
+    return "unknown"
+
+
+def reconstructed_final_sets(record, tour):
+    """Derive a 2–1 finish from a completed best-of-three match observed at 1–1."""
+    tournament = re.search(r"^🏆 (.+)$", record.get("text") or "", re.M)
+    atp_best_of_three = tournament and re.match(
+        r"ATP (?:250|500|(?:Masters )?1000)\b", tournament[1], re.I,
+    )
+    if tour not in {"wta", "challenger"} and not (tour == "atp" and atp_best_of_three):
+        return None
+    winner = record.get("winner_idx")
+    first = record.get("first_set_winner_idx")
+    if type(winner) is not int or winner not in (0, 1) or type(first) is not int or first not in (0, 1):
+        return None
+    marker = "✅ PRONOSTICO CONFERMATO" if winner == first else "❌ PRONOSTICO NON CONFERMATO"
+    if record.get("result_marker") != marker:
+        return None
+    score = re.search(r"^📊 (\d+-\d+) (\d+-\d+) (\d+-\d+)$", record.get("text") or "", re.M)
+    if not score:
+        return None
+    sets = [tuple(map(int, part.split("-"))) for part in score.groups()]
+    for home, away in sets[:2]:
+        high, low = max(home, away), min(home, away)
+        if not (high == 6 and low <= 4 or high == 7 and low in (5, 6)):
+            return None
+    if int(sets[0][0] < sets[0][1]) != first or int(sets[1][0] < sets[1][1]) == first or not any(sets[2]):
+        return None
+    return [2, 1] if winner == 0 else [1, 2]
+
+
+def deciding_set_prices(record):
+    prices = prematch_prices(record)
+    if prices is not None:
+        home, away = map(Decimal, prices)
+        if min(home, away) > 1 and home != away:
+            return home, away
+    return None
+
+
+def historical_deciding_set_ids(records):
+    """Find older alerts that still need a provider result to enter the report."""
+    return {
+        str(record["match_id"])
+        for record in records
+        if record.get("alert_type") == "rimonta_terzo_set"
+        and record.get("message_id") and record.get("finalized")
+        and not record.get("neutral_reason") and record.get("final_sets") is None
+        and str(record.get("match_id", "")).isdigit()
+        and record.get("winner_idx") in (0, 1)
+        and record.get("first_set_winner_idx") in (0, 1)
+        and deciding_set_prices(record) is not None
+        and reconstructed_final_sets(record, deciding_set_tour(record)) is None
+    }
+
+
 def deciding_set_report(rows):
     """Compare pre-match favorites in verified 2–1 finishes among T2 alerts."""
     excluded = Counter()
     groups = defaultdict(Counter)
     seen = set()
+    reconstructed = 0
     for r in rows:
         if r.get("alert_type") != "rimonta_terzo_set":
             continue
         if not r.get("finalized") or r.get("neutral_reason"):
             excluded["unsettled_or_neutral"] += 1
             continue
-        sets = r.get("final_sets")
+        tour = deciding_set_tour(r)
+        recorded = r.get("final_sets")
+        sets = recorded if recorded is not None else reconstructed_final_sets(r, tour)
         if sets is None:
             excluded["missing_final_sets"] += 1
             continue
@@ -103,25 +174,20 @@ def deciding_set_report(rows):
         if not match_id or winner != sets.index(2) or first not in (0, 1):
             excluded["invalid_record"] += 1
             continue
-        prices = prematch_prices(r)
+        prices = deciding_set_prices(r)
         if prices is None:
             excluded["missing_favorite"] += 1
             continue
-        home, away = map(Decimal, prices)
-        quote = min(home, away)
-        if quote <= 1 or home == away:
-            excluded["missing_favorite"] += 1
-            continue
+        home, away = prices
         match_id = str(match_id)
         if match_id in seen:
             continue
         seen.add(match_id)
+        reconstructed += recorded is None
 
-        tour = str(r.get("tour") or "").lower()
-        if tour not in {"atp", "wta", "challenger"}:
-            tour = "unknown"
         favorite = int(home > away)
         path = "won_first_set" if first == favorite else "lost_first_set"
+        quote = min(home, away)
         band = next((label for upper, label in DECIDING_SET_BANDS if quote <= upper), ">1.80")
         for path_group in ("all", path):
             for odds_group in ("all", band):
@@ -137,7 +203,8 @@ def deciding_set_report(rows):
             underdog_break_even=round(total / losses, 4) if losses else None,
         )))
     print("TENNIS_FAVORITE_DECIDING_SET_COVERAGE:", json.dumps(dict(
-        included=len(seen), excluded=dict(excluded),
+        included=len(seen), recorded=len(seen) - reconstructed,
+        reconstructed=reconstructed, excluded=dict(excluded),
     )))
 
 

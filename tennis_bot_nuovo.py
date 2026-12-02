@@ -570,9 +570,10 @@ def choose_result_id(state, pending_ids, now):
 
 
 def recover_results(state, live, live_key, token, chat_id, dry_run):
-    # Check completed matches only for Telegram alerts still awaiting an outcome.
     if not dry_run:
         import tennis_telegram_outcomes
+        from tennis_history_report import historical_deciding_set_ids
+
         tennis_telegram_outcomes.update_from_matches(state, live, token, chat_id)
         pending_ids = sorted({str(r.get("match_id")) for r in state["telegram_alerts"].values()
                               if not r.get("finalized") and r.get("message_id")
@@ -589,20 +590,32 @@ def recover_results(state, live, live_key, token, chat_id, dry_run):
         slot_key = f"{local.date()}:{slot}"
         due = slot is not None and state.get("completed_results_slot") != slot_key
         print(f"Recupero tennis: pending={len(pending_ids)} due={int(due)}")
-        if pending_ids and due and reserve_tennis_request(state, "results", now):
+        historical_ids = []
+        # Share the existing result budget with legacy scores, leaving most slots for pending alerts.
+        if due and (not pending_ids or slot % 4 == 2):
+            candidates = historical_deciding_set_ids(state["telegram_alerts"].values())
+            attempts = state.setdefault("historical_decider_attempts", {})
+            for mid in attempts.keys() - candidates:
+                del attempts[mid]
+            cutoff = (now - timedelta(days=1)).isoformat()
+            historical_ids = sorted(mid for mid in candidates if attempts.get(mid, "") <= cutoff)
+        if (historical_ids or pending_ids) and due and reserve_tennis_request(state, "results", now):
             state["completed_results_slot"] = slot_key
+            if historical_ids:
+                mid = min(historical_ids, key=lambda match_id: attempts.get(match_id, ""))
+                attempts[mid] = now.isoformat()
+            else:
+                mid = choose_result_id(state, pending_ids, now)
             save_state(state)
             try:
                 # Single-match reads are available on the free plan; completed lists are not reliably available.
-                mid = choose_result_id(state, pending_ids, now)
-                save_state(state)
                 payload = request_json(f"{LIVE_URL}/{mid}", live_key, {})
                 row = payload.get("data", payload) if isinstance(payload, dict) else payload
                 rows = row if isinstance(row, list) else [row] if isinstance(row, dict) else []
                 print("Recupero tennis individuale:", mid)
                 if isinstance(rows, list):
                     details = [m for m in rows if isinstance(m, dict)
-                               and str(m.get("id")) in pending_ids]
+                               and str(m.get("id")) == mid]
                     print(f"Recupero tennis elenco: rows={len(rows)} matched={len(details)}")
                     for match in details:
                         score = match.get("score")
@@ -617,7 +630,11 @@ def recover_results(state, live, live_key, token, chat_id, dry_run):
                             "games_shape": [len(v) if isinstance(v, list) else -1 for v in score.get("games", [])] if isinstance(score.get("games"), list) else None,
                             "reason": tennis_telegram_outcomes.result_with_reason(match)[1]
                         }))
-                    tennis_telegram_outcomes.update_from_matches(state, details, token, chat_id)
+                    if historical_ids:
+                        recovered = tennis_telegram_outcomes.recover_final_sets(state, details) if len(details) == 1 else 0
+                        print(f"TENNIS_LEGACY_DECIDER_BACKFILL: candidates={len(historical_ids)} recovered={recovered}")
+                    else:
+                        tennis_telegram_outcomes.update_from_matches(state, details, token, chat_id)
                 else:
                     print("Risultati tennis conclusi: elenco non disponibile")
             except requests.HTTPError as exc:
