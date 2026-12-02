@@ -1,7 +1,10 @@
+import io
+import json
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch, Mock
 from datetime import datetime, timezone, timedelta
-from tennis_rankings import enrich, refresh
+from tennis_rankings import enrich, refresh, report_live_coverage
 
 class RankingTests(unittest.TestCase):
     @patch.dict("os.environ", {"SPORTSTATS_API_KEY":"fake"})
@@ -80,3 +83,38 @@ class RankingTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["params"]["offset"], 100)
         self.assertEqual(len(cache["atp"]["rows"]), 200)
         self.assertNotIn("work", cache["atp"])
+
+    @patch("tennis_rankings.requests.get")
+    def test_live_coverage_handles_two_one_and_no_matches(self, get):
+        now = datetime(2026, 12, 2, 8, tzinfo=timezone.utc)
+        state = {"ranking_cache_v3": {"atp": {
+            "fetched_at": now.isoformat(),
+            "completed_ts": now.timestamp(),
+            "rows": [
+                {"name": "Á One", "rank": 10, "points": 100},
+                {"name": "B Two", "rank": 20, "points": 50},
+                {"name": "C Three", "rank": 30, "points": 40},
+                {"name": "Three C", "rank": 40, "points": 30},
+            ],
+        }}}
+        output = io.StringIO()
+        with redirect_stdout(output):
+            report_live_coverage(state, [
+                ({"tour": "ATP"}, ["One A", "B Two"]),
+                ({"tour": "Challenger"}, ["B Two", "C Three"]),
+                ({"tour": "atp"}, ["Unknown", "Missing"]),
+                ({"tour": "atp"}, None),
+                ({"tour": "WTA"}, ["A One", "B Two"]),
+                ({}, ["A One", "B Two"]),
+            ], now)
+
+        prefix = "TENNIS_RANKING metadata live_coverage "
+        self.assertTrue(output.getvalue().startswith(prefix))
+        report = json.loads(output.getvalue()[len(prefix):])
+        self.assertEqual(report["atp"], {
+            "matches": 4, "matched_2": 1, "matched_1": 1, "matched_0": 2,
+            "reasons": {"ambiguous": 1, "missing": 1, "invalid_pair": 1},
+        })
+        self.assertEqual(report["wta"]["reasons"], {"cache_unavailable": 1})
+        self.assertEqual(report["unknown"]["reasons"], {"unsupported_tour": 1})
+        get.assert_not_called()
