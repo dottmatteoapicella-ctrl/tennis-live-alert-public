@@ -13,6 +13,7 @@ import api_monitor
 import tennis_rankings
 import tennis_form
 import tennis_t2_lay
+import tennis_t4
 import tennis_t5
 import telegram_channel
 
@@ -690,16 +691,28 @@ def main():
 
     state = load_state()
 
+    dry_run = os.environ.get("TENNIS_DRY_RUN", "1").strip() != "0"
+    def send(target, text):
+        return send_telegram(token, target, text)
+
     ranking_now = datetime.now(UTC)
     tennis_rankings.refresh(state, ranking_now, save_state)
+    if not dry_run:
+        tennis_t4.follow_up(state, datetime.now(UTC), token, chat_id, send, save_state)
     local = ranking_now.astimezone(ZoneInfo("Europe/Rome"))
-    if not 8 <= local.hour < 23:
-        recover_results(state, [], live_key, token, chat_id, os.environ.get("TENNIS_DRY_RUN", "1").strip() != "0")
-        save_state(state)
-        return
-    if not reserve_tennis_request(state, "live", datetime.now(UTC)):
-        print("Budget LiveTennisAPI: live sospeso; verifica budget risultati")
-        recover_results(state, [], live_key, token, chat_id, os.environ.get("TENNIS_DRY_RUN", "1").strip() != "0")
+    live_enabled = 8 <= local.hour < 23
+    if not live_enabled or not reserve_tennis_request(state, "live", datetime.now(UTC)):
+        if live_enabled:
+            print("Budget LiveTennisAPI: live sospeso; verifica budget risultati")
+        recover_results(state, [], live_key, token, chat_id, dry_run)
+        # Keep T4 active overnight and when the live-feed quota is exhausted.
+        slot = ranking_now.strftime("%Y-%m-%dT%H")
+        if (not dry_run and os.environ.get("SPORTSTATS_API_KEY", "").strip()
+                and state.get("t4_prematch_slot") != slot):
+            state["t4_prematch_slot"] = slot
+            save_state(state)
+            board = get_odds_matches(odds_key)
+            tennis_t4.scan(state, board, datetime.now(UTC), dry_run, chat_id, send, save_state)
         save_state(state)
         return
     try:
@@ -785,11 +798,6 @@ def main():
 
         except (ValueError, TypeError):
             del state["sent"][key]
-
-    dry_run = (
-        os.environ.get("TENNIS_DRY_RUN", "1").strip()
-        != "0"
-    )
 
     print(
         "Modalita:",
@@ -973,6 +981,8 @@ def main():
 
             alerts += 1
 
+    state["t4_prematch_slot"] = now.strftime("%Y-%m-%dT%H")
+    tennis_t4.scan(state, odds_matches, datetime.now(UTC), dry_run, chat_id, send, save_state)
     save_state(state)
 
     if not dry_run:
