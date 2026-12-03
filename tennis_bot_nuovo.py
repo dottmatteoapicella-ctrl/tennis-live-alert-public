@@ -470,8 +470,12 @@ def reserve_tennis_request(state, kind, now):
     if budget.get("day") != day:
         budget = {"day": day, "live": 0, "detail": 0, "blocked": False}
         state["tennis_api_budget"] = budget
-    print(f"Budget tennis: live={budget['live']} detail={budget['detail']} results={budget.get('results', 0)} total={budget['live'] + budget['detail'] + budget.get('results', 0)} blocked={int(bool(budget.get('blocked')))}")
-    if budget.get("blocked") or budget["live"] + budget["detail"] + budget.get("results", 0) >= 90:
+    total = sum(budget.get(k, 0) for k in ("live", "detail", "results", "t4_fixtures", "t4_history"))
+    print(f"Budget tennis: live={budget['live']} detail={budget['detail']} results={budget.get('results', 0)} total={total} blocked={int(bool(budget.get('blocked')))}")
+    if budget.get("blocked") or total >= 90:
+        return False
+    if ((kind == "t4_fixtures" and budget.get(kind, 0) >= 4)
+            or (kind == "t4_history" and budget.get(kind, 0) >= 2)):
         return False
     if kind == "detail" and budget["detail"] >= 26:
         return False
@@ -707,12 +711,11 @@ def main():
         recover_results(state, [], live_key, token, chat_id, dry_run)
         # Keep T4 active overnight and when the live-feed quota is exhausted.
         slot = ranking_now.strftime("%Y-%m-%dT%H")
-        if (not dry_run and os.environ.get("SPORTSTATS_API_KEY", "").strip()
-                and state.get("t4_prematch_slot") != slot):
+        if not dry_run and state.get("t4_prematch_slot") != slot:
             state["t4_prematch_slot"] = slot
             save_state(state)
             board = get_odds_matches(odds_key)
-            tennis_t4.scan(state, board, datetime.now(UTC), dry_run, chat_id, send, save_state)
+            tennis_t4.scan(state, board, datetime.now(UTC), dry_run, chat_id, send, save_state, live_key)
         save_state(state)
         return
     try:
@@ -982,7 +985,7 @@ def main():
             alerts += 1
 
     state["t4_prematch_slot"] = now.strftime("%Y-%m-%dT%H")
-    tennis_t4.scan(state, odds_matches, datetime.now(UTC), dry_run, chat_id, send, save_state)
+    tennis_t4.scan(state, odds_matches, datetime.now(UTC), dry_run, chat_id, send, save_state, live_key)
     save_state(state)
 
     if not dry_run:
