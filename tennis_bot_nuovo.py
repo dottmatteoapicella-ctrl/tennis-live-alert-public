@@ -13,6 +13,7 @@ import api_monitor
 import tennis_rankings
 import tennis_form
 import tennis_t5
+import tennis_matchstat_enrich
 
 
 LIVE_URL = "https://api.livetennisapi.com/api/public/v1/matches"
@@ -536,6 +537,8 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
         message += suffix
         form_text, form = tennis_form.enrich(state, match, names, now)
         message += form_text
+        ms_text, matchstat = tennis_matchstat_enrich.enrich(state, match, names, now, save_state)
+        message += ms_text
         try:
             message_id = send_telegram(token, chat_id, message)
         except (requests.RequestException, ValueError):
@@ -545,7 +548,7 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
             continue
         state["telegram_alerts"][aid] = dict(match_id=mid, alert_type="break_recovery",
             message_id=message_id, text=message, players=list(names), favorite_idx=side,
-            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking, form=form)
+            set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking, form=form, matchstat=matchstat)
         state["sent"][aid] = now.isoformat()
         save_state(state)
 
@@ -922,6 +925,8 @@ def main():
                 message += suffix
                 form_text, form = tennis_form.enrich(state, match, names, now)
                 message += form_text
+                ms_text, matchstat = tennis_matchstat_enrich.enrich(state, match, names, now, save_state)
+                message += ms_text
                 t5 = alert_type == "favorito_primo_set" and tennis_t5.eligible(info.get("odds", {}).get(info.get("favorite")), fav_idx, first) and len(p1)==2
                 t5_quote = tennis_t5.live_quote(odds_matches, names, 1-fav_idx, name_matches) if t5 else None
                 if t5:
@@ -947,6 +952,7 @@ def main():
                         "surface": str(match.get("surface") or "unknown").lower(),
                         "ranking": ranking,
                         "form": form,
+                        "matchstat": matchstat,
                         "created_at": now.isoformat(),
                         "finalized": False,
                     }
