@@ -8,6 +8,60 @@ from tennis_rankings import enrich, refresh, report_live_coverage, restore_atp_c
 import tennis_bot_nuovo
 
 class RankingTests(unittest.TestCase):
+    def test_live_challenger_uses_verified_wta_rankings_already_in_match_payload(self):
+        now = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+        checked_at = now - timedelta(days=1)
+        common = {"tour": "wta", "ranking_status": "ranked", "ranking_checked_at": now.isoformat()}
+        match = {"tour": "challenger", "players": {
+            "p1": dict(common, id=1, name="Jane Example", ranking=280, ranking_points=200),
+            "p2": dict(common, id=2, name="Alex Other", ranking=320, ranking_points=175,
+                       ranking_checked_at=checked_at.isoformat()),
+        }}
+        names = tennis_bot_nuovo.players_of(match)
+        state = {}
+        save = Mock()
+        output = io.StringIO()
+        with patch("tennis_rankings.requests.get") as get, redirect_stdout(output):
+            report_live_coverage(state, [(match, names)], now)
+            text, snapshot = enrich(state, match, names, 0, now, save)
+        get.assert_not_called()
+        save.assert_not_called()
+        coverage = json.loads(output.getvalue().splitlines()[0].split("live_coverage ", 1)[1])
+        self.assertEqual(coverage["wta"]["matched_2"], 1)
+        self.assertEqual(snapshot["gap"], 40)
+        self.assertEqual(snapshot["points_gap"], 25)
+        self.assertEqual(snapshot["fetched_at"], checked_at.isoformat())
+        self.assertEqual(snapshot["source"], "LiveTennisAPI")
+        self.assertTrue(snapshot["favorite_better"])
+        self.assertIn("Ranking WTA", text)
+        self.assertIn("Fonte: LiveTennisAPI", text)
+
+    def test_invalid_live_rankings_fall_back_to_the_complete_cached_pair(self):
+        now = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+        common = {"tour": "atp", "ranking_status": "ranked", "ranking_checked_at": now.isoformat()}
+        first = dict(common, id=1, name="Chris Example", ranking=60, ranking_points=500)
+        second = dict(common, id=2, name="Alex Other", ranking=90, ranking_points=300)
+        names = (first["name"], second["name"])
+        state = {"ranking_cache_v3": {"atp": {
+            "rows": [{"name": names[0], "rank": 62, "points": 480},
+                     {"name": names[1], "rank": 95, "points": 280}],
+            "fetched_at": now.isoformat(), "completed_ts": now.timestamp(),
+        }}}
+        for invalid in (
+            {"ranking_status": "unranked"}, {"ranking_status": "unverified"},
+            {"ranking_checked_at": (now - timedelta(days=8)).isoformat()},
+            {"ranking_checked_at": (now + timedelta(seconds=1)).isoformat()},
+            {"ranking_points": None}, {"ranking": True}, {"name": "Another Player"},
+            {"id": 1}, {"tour": "wta"}, {"is_doubles_team": True},
+        ):
+            with self.subTest(invalid=invalid):
+                match = {"tour": "atp", "players": {"p1": first, "p2": dict(second, **invalid)}}
+                text, snapshot = enrich(state, match, names, None, now, Mock())
+                self.assertEqual(snapshot["source"], "SportStatsAPI")
+                self.assertEqual([row["rank"] for row in snapshot["players"]], [62, 95])
+                self.assertIn("Fonte: SportStatsAPI", text)
+                self.assertEqual(enrich({}, match, names, None, now, Mock()), ("", None))
+
     @patch.dict("os.environ", {"SPORTSTATS_API_KEY": "fake"})
     @patch("tennis_rankings.requests.get")
     def test_profile_requires_exact_full_name_and_uses_existing_daily_allowance(self, get):
