@@ -7,6 +7,7 @@ from collections import Counter
 import requests
 
 URL = "https://api.sportstatsapi.com/api/v1/tennis/rankings"
+PLAYER_URL = "https://api.sportstatsapi.com/api/v1/tennis/players"
 TTL = 7 * 86400
 PAGE_LIMIT = 500
 TARGET = 2000
@@ -40,9 +41,11 @@ def refresh(state, now, save):
     budget = state.setdefault("ranking_budget", {})
     day = now.date().isoformat()
     if budget.get("day") != day:
-        budget.update(day=day, count=0)
+        budget.update(day=day, count=0, profile_count=0)
     ts = now.timestamp()
     if budget.get("count", 0) >= 8 or ts - budget.get("last", 0) < 60 or ts < budget.get("blocked_until", 0):
+        return
+    if budget.get("count", 0) >= 2 and verify_one_profile(state, now, budget, secret, save):
         return
     first = budget.get("next_tour", "atp")
     tours = ("wta", "atp") if first == "wta" else ("atp", "wta")
@@ -116,6 +119,107 @@ def refresh(state, now, save):
             print("TENNIS_RANKING unavailable", tour, "offset", offset, "reason", reason, "retained", len(work))
         save(state)
         return
+    verify_one_profile(state, now, budget, secret, save)
+
+
+def abbreviated_key(name):
+    parts = key(name)
+    initials = tuple(part for part in parts if len(part) == 1)
+    surname = tuple(part for part in parts if len(part) > 1)
+    return (initials[0], surname) if len(initials) == 1 and surname else None
+
+
+def profile_candidate(state, now):
+    from tennis_form import stamp
+
+    full_names = {"atp": {}, "wta": {}}
+    for alert in state.get("telegram_alerts", {}).values():
+        if not isinstance(alert, dict) or not alert.get("message_id"):
+            continue
+        when = stamp(alert.get("created_at"))
+        tour = ranking_tour(alert)
+        names = alert.get("players")
+        if tour not in full_names or not when or not 0 <= (now - when).total_seconds() < TTL or not isinstance(names, list):
+            continue
+        for name in names:
+            parts = key(name) if isinstance(name, str) else ()
+            if len(parts) < 2 or any(len(part) == 1 for part in parts):
+                continue
+            for i, part in enumerate(parts):
+                signature = part[0], parts[:i] + parts[i + 1:]
+                full_names[tour].setdefault(signature, set()).add(parts)
+
+    verified = state.get("ranking_profile_names", {})
+    attempts = state.get("ranking_profile_attempts", {})
+    for tour, names_by_signature in full_names.items():
+        source = ranking_source(state, tour, now)
+        if source is None or not names_by_signature:
+            continue
+        exact = index_players(source[0], verified)
+        abbreviated = {}
+        for row in source[0]:
+            signature = abbreviated_key(row.get("name"))
+            if signature in names_by_signature:
+                abbreviated.setdefault(signature, []).append(row)
+        for signature, rows in abbreviated.items():
+            guesses = names_by_signature[signature]
+            if len(rows) != 1 or len(guesses) != 1:
+                continue
+            expected = next(iter(guesses))
+            if match_player(exact, expected)[1] != "missing":
+                continue
+            player_id = rows[0].get("player_id")
+            if type(player_id) is not int or player_id <= 0:
+                continue
+            identity = str(player_id)
+            if identity not in verified and now.timestamp() - attempts.get(identity, 0) >= TTL:
+                return player_id, expected
+    return None
+
+
+def verify_one_profile(state, now, budget, secret, save):
+    """Spend at most one of the daily ranking requests on verifying a full name."""
+    if budget.get("profile_count", 0) >= 1:
+        return False
+    candidate = profile_candidate(state, now)
+    if candidate is None:
+        return False
+    player_id, expected = candidate
+    identity = str(player_id)
+    ts = now.timestamp()
+    budget.update(count=budget["count"] + 1, profile_count=1, last=ts)
+    attempts = state.setdefault("ranking_profile_attempts", {})
+    for old in [old for old, seen in attempts.items() if ts - seen >= TTL]:
+        del attempts[old]
+    attempts[identity] = ts
+    save(state)
+    result = "unverified"
+    try:
+        response = requests.get(f"{PLAYER_URL}/{player_id}", headers={"Authorization": "Bearer " + secret},
+                                timeout=10, allow_redirects=False)
+        response.raise_for_status()
+        remaining = response.headers.get("X-Quota-Remaining")
+        if isinstance(remaining, str) and remaining.isdigit() and int(remaining) <= 10:
+            budget["blocked_until"] = ts + 86400
+        payload = response.json()
+        data = payload.get("data") if isinstance(payload, dict) and payload.get("success") is True else None
+        if isinstance(data, dict) and type(data.get("id")) is int and data["id"] == player_id:
+            name = data.get("name")
+            if isinstance(name, str) and key(name) == expected:
+                state.setdefault("ranking_profile_names", {})[identity] = name
+                result = "verified"
+            elif isinstance(name, str) and abbreviated_key(name):
+                result = "abbreviated"
+            else:
+                result = "name_mismatch"
+    except (requests.RequestException, ValueError) as error:
+        result = "unavailable"
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        if status in (401, 403, 429):
+            budget["blocked_until"] = ts + 86400
+    print("TENNIS_RANKING metadata profile", result)
+    save(state)
+    return True
 
 def valid_page_order(previous, page):
     seen = {player_identity(row) for row in previous}
@@ -175,11 +279,14 @@ def ranking_source(state, tour, now):
     return None
 
 
-def index_players(rows):
+def index_players(rows, profile_names=None):
     index = {}
+    profile_names = profile_names or {}
     for row in rows:
         if isinstance(row, dict):
-            index.setdefault(key(row.get("name")), []).append(row)
+            names = {key(row.get("name")), key(profile_names.get(str(row.get("player_id"))))}
+            for name in names - {()}:
+                index.setdefault(name, []).append(row)
     return index
 
 
@@ -199,7 +306,7 @@ def ranking_coverage(state, matches_and_names, now):
     for tour in ("atp", "wta"):
         source = ranking_source(state, tour, now)
         if source is not None:
-            indexes[tour] = index_players(source[0])
+            indexes[tour] = index_players(source[0], state.get("ranking_profile_names"))
 
     coverage = {}
     for match, names in matches_and_names:
@@ -299,6 +406,7 @@ def stored_alert_coverage(state, now):
                 rows, (name for row, names in matches.values() if ranking_tour(row) == tour for name in names),
             )
     return {"cache": caches, "sample_size": len(matches),
+            "verified_profile_names": len(state.get("ranking_profile_names", {})),
             "by_tour": ranking_coverage(state, matches.values(), now), "name_formats": formats}
 
 
@@ -315,7 +423,7 @@ def enrich(state, match, names, favorite, now, save):
     keys = [key(name) for name in names]
     if len(keys) != 2 or keys[0] == keys[1]:
         return "", None
-    index = index_players(rows)
+    index = index_players(rows, state.get("ranking_profile_names"))
     found = []
     for player_key in keys:
         ranking, reason = match_player(index, player_key)

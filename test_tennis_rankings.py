@@ -8,6 +8,34 @@ from tennis_rankings import enrich, refresh, report_live_coverage, restore_atp_c
 import tennis_bot_nuovo
 
 class RankingTests(unittest.TestCase):
+    @patch.dict("os.environ", {"SPORTSTATS_API_KEY": "fake"})
+    @patch("tennis_rankings.requests.get")
+    def test_profile_requires_exact_full_name_and_uses_existing_daily_allowance(self, get):
+        now = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+        rows = [{"name": "J. Example", "rank": 34, "points": 100, "player_id": 45},
+                {"name": "A Other", "rank": 2, "points": 900, "player_id": 46}]
+        alert = {"tour": "atp", "message_id": 1, "created_at": now.isoformat(),
+                 "players": ["Jane Example", "A Other"]}
+        for profile in ({"id": 45, "name": "Jane Example"},
+                        {"id": 45, "name": "J. Example"},
+                        {"id": 54, "name": "Jane Example"}):
+            with self.subTest(profile=profile):
+                state = {"telegram_alerts": {"one": alert},
+                         "ranking_budget": {"day": now.date().isoformat(), "count": 7},
+                         "ranking_cache_v3": {"atp": {"rows": rows, "fetched_at": now.isoformat(),
+                                                       "completed_ts": now.timestamp()}}}
+                get.reset_mock()
+                get.return_value.headers = {}
+                get.return_value.json.return_value = {"success": True, "data": profile}
+                refresh(state, now, Mock())
+                refresh(state, now+timedelta(minutes=15), Mock())
+                get.assert_called_once()
+                self.assertTrue(get.call_args.args[0].endswith("/tennis/players/45"))
+                self.assertEqual(state["ranking_budget"]["count"], 8)
+                self.assertEqual(state["ranking_budget"]["profile_count"], 1)
+                _, snapshot = enrich(state, alert, alert["players"], 0, now, Mock())
+                self.assertEqual(snapshot is not None, profile == {"id": 45, "name": "Jane Example"})
+
     def test_restores_only_recent_valid_atp_rows_and_keeps_current_state(self):
         now = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
         rows = [{"name": "A One", "rank": 1, "points": 100},
