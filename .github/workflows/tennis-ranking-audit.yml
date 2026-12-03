@@ -30,7 +30,7 @@ jobs:
         with:
           path: tennis-state.enc
           key: tennis-encrypted-v1-46842961355-1
-      - name: Report aggregate ranking coverage
+      - name: Report ranking coverage and name formats
         id: audit
         env:
           STATE_PASSWORD: ${{ secrets.TELEGRAM_BOT_TOKEN }}
