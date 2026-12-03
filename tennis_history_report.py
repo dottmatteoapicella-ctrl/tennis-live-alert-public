@@ -8,6 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from tennis_telegram_outcomes import favorite_statistics
 from tennis_t2_lay import report as t2_lay_report
+from tennis_t4 import STRATEGY as T4
 
 def prematch_prices(r):
     body = r.get("text", "")
@@ -39,7 +40,7 @@ def odds(r):
 def outcome(r):
     if not r.get("finalized"):
         return "pending"
-    if r.get("neutral_reason") == "retired":
+    if r.get("neutral_reason") in ("retired", "t4_void"):
         return "neutral"
     if r.get("alert_type") == "break_recovery":
         v = r.get("break_outcome")
@@ -232,7 +233,7 @@ def report(state):
     print("TENNIS_HISTORY:", json.dumps(dict(first=min(dates,default=None),last=max(dates,default=None),dated=len(dates),**summary(rows))))
     print("TENNIS_FORM_ARCHIVE:", len(state.get("observed_form", {})))
     print("TENNIS_FAVORITES:", json.dumps(favorite_statistics(state)))
-    for kind in ("favorito_primo_set","rimonta_terzo_set","break_recovery"):
+    for kind in ("favorito_primo_set","rimonta_terzo_set","break_recovery",T4):
         subset = [r for r in rows if r.get("alert_type") == kind]
         print("TENNIS_STRATEGY:", json.dumps(dict(strategy=kind,**summary(subset))))
         buckets = [[] for _ in range(7)]

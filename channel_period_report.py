@@ -10,10 +10,11 @@ from zoneinfo import ZoneInfo
 
 import subprocess
 from tennis_history_report import outcome
+from tennis_t4 import STRATEGY as T4
 
 ROME = ZoneInfo("Europe/Rome")
 SPORT = "tennis"
-STRATEGIES = ["T1","T2","T3"]
+STRATEGIES = ["T1","T2","T3","T4"]
 ALERTS_KEY = "telegram_alerts"
 
 
@@ -27,7 +28,7 @@ def load_report_state():
 
 
 def classify(row):
-    strategies = {"favorito_primo_set": "T1", "rimonta_terzo_set": "T2", "break_recovery": "T3"}
+    strategies = {"favorito_primo_set": "T1", "rimonta_terzo_set": "T2", "break_recovery": "T3", T4: "T4"}
     label = strategies.get(row.get("alert_type"), "Altri")
     return label, outcome(row), label == "T1" and row.get("t5_shadow") is True
 
