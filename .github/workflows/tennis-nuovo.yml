@@ -48,6 +48,7 @@ jobs:
           SPORTSTATS_API_KEY: ${{ secrets.SPORTSTATS_API_KEY }}
           TENNIS_API_KEY: ${{ secrets.TENNIS_API_KEY }}
           MOVIODDS_API_KEY: ${{ secrets.MOVIODDS_API_KEY }}
+          T2_LAY_ODDS_API_KEY: ${{ secrets.T2_LAY_ODDS_API_KEY }}
           TENNIS_DRY_RUN: '0'
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -63,6 +64,7 @@ jobs:
           grep -E '^Budget tennis: live=[0-9]+ detail=[0-9]+ results=[0-9]+ total=[0-9]+ blocked=[01]$|^Recupero tennis: pending=[0-9]+ due=[01]$|^Statistiche Break Recovery:.*$|^Recupero tennis elenco: rows=[0-9]+ matched=[0-9]+$' /tmp/tennis-run.log || true
           grep -E '^Tennis (result diagnostic:|final validation:)' /tmp/tennis-run.log || true
           grep -E '^TENNIS_RANKING (schema|metadata|valid|incomplete|fetched|unavailable|name_match) ' /tmp/tennis-run.log || true
+          grep -E '^TENNIS_T2_LAY_PROVIDER: (configured|unconfigured)$' /tmp/tennis-run.log || true
           grep -E '^(Invio canale Telegram|Aggiornamento esito nel canale Telegram) (confermato|fallito|da ritentare)$' /tmp/tennis-run.log || true
           if [ "$rc" -eq 0 ]; then
             echo "Controllo completato."
