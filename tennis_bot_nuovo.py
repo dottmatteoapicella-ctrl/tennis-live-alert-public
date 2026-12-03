@@ -13,6 +13,7 @@ import api_monitor
 import tennis_rankings
 import tennis_form
 import tennis_t5
+import telegram_channel
 
 
 LIVE_URL = "https://api.livetennisapi.com/api/public/v1/matches"
@@ -548,6 +549,8 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
             set_idx=idx, break_score=[a,b], created_at=now.isoformat(), finalized=False, ranking=ranking, form=form)
         state["sent"][aid] = now.isoformat()
         save_state(state)
+        if telegram_channel.publish(state["telegram_alerts"][aid], chat_id, lambda channel, text: send_telegram(token, channel, text)):
+            save_state(state)
 
 
 def choose_result_id(state, pending_ids, now):
@@ -956,6 +959,10 @@ def main():
                 )
 
                 save_state(state)
+                if message_id is not None and telegram_channel.publish(
+                    state["telegram_alerts"][alert_id], chat_id, lambda channel, text: send_telegram(token, channel, text),
+                ):
+                    save_state(state)
 
             alerts += 1
 

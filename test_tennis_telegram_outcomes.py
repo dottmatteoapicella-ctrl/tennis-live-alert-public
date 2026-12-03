@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 import tennis_telegram_outcomes as outcomes
+import telegram_channel
 
 def match(games, status="finished"):
     return {"id":"42","event_status":status,"players":{"p1":{"name":"A"},"p2":{"name":"B"}},"score":{"games":games}}
@@ -10,6 +11,22 @@ def record(kind, favorite=None, first=0):
             "players":["A","B"],"favorite_idx":favorite,"first_set_winner_idx":first,"finalized":False}
 
 class OutcomeTests(unittest.TestCase):
+    @patch.dict("os.environ", {"TELEGRAM_CHANNEL_ID": "channel"})
+    @patch("tennis_telegram_outcomes.requests.post")
+    def test_channel_copy_keeps_its_own_message_id_and_receives_same_final(self, post):
+        post.return_value.json.return_value = {"ok": True}
+        alert = record("favorito_primo_set", favorite=1)
+        send = Mock(return_value=456)
+        self.assertTrue(telegram_channel.publish(alert, "chat", send))
+        self.assertFalse(telegram_channel.publish(alert, "chat", send))
+        send.assert_called_once_with("channel", "Alert")
+        state = {"telegram_alerts": {"x": alert}}
+        self.assertEqual(outcomes.update_from_matches(state, [match([[6, 6], [4, 3]])], "token", "chat"), 1)
+        edits = [call.kwargs["data"] for call in post.call_args_list]
+        self.assertEqual([(edit["chat_id"], edit["message_id"]) for edit in edits], [("chat", 123), ("channel", 456)])
+        self.assertEqual(edits[0]["text"], edits[1]["text"])
+        self.assertNotIn("channel_final_text", alert)
+
     def test_documented_completed_status(self):
         m = match([[6,6],[4,3]], "")
         m.update(status="completed", outcome="completed")

@@ -2,6 +2,8 @@
 from datetime import datetime, timezone, timedelta
 import requests
 
+import telegram_channel
+
 FINISHED = {"finished", "completed", "complete", "ended", "final", "ft"}
 
 def result_with_reason(match):
@@ -79,14 +81,16 @@ def update_break(record, match, token, chat_id):
     status,a,b = outcome
     marker = {"success":"✅ BREAK RECUPERATO", "failure":"❌ BREAK NON RECUPERATO",
               "unknown":"⚪ RECUPERO NON VERIFICABILE"}[status]
+    body = record["text"]+f"\n\n{marker}\nSet {record['set_idx']+1}: {a}-{b} (favorito-avversario)"
     response = requests.post(f"https://api.telegram.org/bot{token}/editMessageText",
         data={"chat_id":chat_id,"message_id":record["message_id"],
-              "text":record["text"]+f"\n\n{marker}\nSet {record['set_idx']+1}: {a}-{b} (favorito-avversario)"},
+              "text":body},
         timeout=20)
     response.raise_for_status()
     if not response.json().get("ok"):
         raise ValueError("Telegram edit not confirmed")
     record.update(finalized=True, break_outcome=status, result_marker=marker)
+    telegram_channel.queue_final(record, body)
     return True
 
 
@@ -157,10 +161,11 @@ def update_from_matches(state, matches, token, chat_id):
             continue
         if retired_final(match):
             marker = "⚪ PARTITA TERMINATA PER RITIRO — ESCLUSA DALLE STATISTICHE"
+            body = record["text"]+"\n\n"+marker
             try:
                 response = requests.post(f"https://api.telegram.org/bot{token}/editMessageText",
                     data={"chat_id":chat_id,"message_id":record["message_id"],
-                          "text":record["text"]+"\n\n"+marker}, timeout=20)
+                          "text":body}, timeout=20)
                 response.raise_for_status()
                 if not response.json().get("ok"):
                     raise ValueError("Telegram edit not confirmed")
@@ -168,6 +173,7 @@ def update_from_matches(state, matches, token, chat_id):
                 counts["edit_failed"] += 1
                 continue
             record.update(finalized=True,result_marker=marker,neutral_reason="retired")
+            telegram_channel.queue_final(record, body)
             if record.get("alert_type") == "break_recovery":
                 record["break_outcome"]="neutral"
             updated += 1
@@ -227,7 +233,9 @@ def update_from_matches(state, matches, token, chat_id):
             record["final_sets"] = sets
         record["finalized"] = True
         record["result_marker"] = marker
+        telegram_channel.queue_final(record, body)
         updated += 1
+    telegram_channel.sync_finals(state, token, chat_id)
     print("Diagnostica esiti tennis:", " ".join(f"{k}={v}" for k, v in counts.items()), f"updated={updated}")
     print("Alert tennis aggiornati con finale:", updated)
     return updated
