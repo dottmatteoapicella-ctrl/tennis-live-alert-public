@@ -1,6 +1,7 @@
 """Publish a second copy of an alert and keep its final result in sync."""
 
 import os
+from datetime import datetime, timezone
 
 import requests
 
@@ -22,7 +23,8 @@ def publish(record, primary_chat_id, send):
     if type(message_id) is not int or message_id <= 0:
         print("Invio canale Telegram fallito")
         return False
-    record.update(channel_chat_id=channel, channel_message_id=message_id)
+    record.update(channel_chat_id=channel, channel_message_id=message_id,
+                  channel_sent_at=datetime.now(timezone.utc).isoformat())
     print("Invio canale Telegram confermato")
     return True
 
