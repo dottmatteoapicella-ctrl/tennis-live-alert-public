@@ -12,6 +12,7 @@ import requests
 import api_monitor
 import tennis_rankings
 import tennis_form
+import tennis_t2_lay
 import tennis_t5
 import telegram_channel
 
@@ -577,6 +578,7 @@ def recover_results(state, live, live_key, token, chat_id, dry_run):
         import tennis_telegram_outcomes
         from tennis_history_report import historical_deciding_set_ids
 
+        tennis_t2_lay.settle(state, live)
         tennis_telegram_outcomes.update_from_matches(state, live, token, chat_id)
         pending_ids = sorted({str(r.get("match_id")) for r in state["telegram_alerts"].values()
                               if not r.get("finalized") and r.get("message_id")
@@ -633,6 +635,7 @@ def recover_results(state, live, live_key, token, chat_id, dry_run):
                             "games_shape": [len(v) if isinstance(v, list) else -1 for v in score.get("games", [])] if isinstance(score.get("games"), list) else None,
                             "reason": tennis_telegram_outcomes.result_with_reason(match)[1]
                         }))
+                    tennis_t2_lay.settle(state, details)
                     if historical_ids:
                         recovered = tennis_telegram_outcomes.recover_final_sets(state, details) if len(details) == 1 else 0
                         print(f"TENNIS_LEGACY_DECIDER_BACKFILL: candidates={len(historical_ids)} recovered={recovered}")
@@ -707,6 +710,7 @@ def main():
             print("Budget LiveTennisAPI: HTTP 429, sospeso")
             return
         raise
+    live_observed_at = datetime.now(UTC)
     print("Partite live valide:", len(live))
 
     tennis_rankings.report_live_coverage(state, ((match, players_of(match)) for match in live), ranking_now)
@@ -794,6 +798,9 @@ def main():
         else "INVIO REALE"
     )
 
+    if not dry_run:
+        print("TENNIS_T2_LAY_PROVIDER:", "configured" if os.environ.get("T2_LAY_ODDS_API_KEY", "").strip() else "unconfigured")
+        tennis_t2_lay.observe(state, live, counts, live_observed_at, now, save_state)
     recover_results(state, live, live_key, token, chat_id, dry_run)
     import tennis_telegram_outcomes
     observe_break_recovery(state, live, counts, now, dry_run, token, chat_id)

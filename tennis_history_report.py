@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from tennis_telegram_outcomes import favorite_statistics
+from tennis_t2_lay import report as t2_lay_report
 
 def prematch_prices(r):
     body = r.get("text", "")
@@ -217,6 +218,7 @@ def report(state):
     rows = [r for r in state.get("telegram_alerts", {}).values() if r.get("message_id")]
     favorite_comeback_report(rows)
     deciding_set_report(rows)
+    print("TENNIS_T2_LAY_SHADOW:", json.dumps(t2_lay_report(state), sort_keys=True))
     from tennis_t5 import report as t5_report
     print('TENNIS_T5_SHADOW:', json.dumps(t5_report(state)))
     dates = []
