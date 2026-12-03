@@ -4,10 +4,43 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch, Mock
 from datetime import datetime, timezone, timedelta
-from tennis_rankings import enrich, refresh, report_live_coverage, stored_alert_coverage
+from tennis_rankings import enrich, refresh, report_live_coverage, restore_atp_checkpoint, stored_alert_coverage
 import tennis_bot_nuovo
 
 class RankingTests(unittest.TestCase):
+    def test_restores_only_recent_valid_atp_rows_and_keeps_current_state(self):
+        now = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
+        rows = [{"name": "A One", "rank": 1, "points": 100}]
+        checkpoint = {"ranking_cache_v3": {"atp": {"work": rows}}, "telegram_alerts": {"old": {}}}
+        state = {"ranking_cache_v3": {"wta": {"work": []}}, "telegram_alerts": {"new": {}},
+                 "ranking_budget": {"day": "2026-12-03", "count": 8}}
+        self.assertEqual(restore_atp_checkpoint(state, checkpoint, now-timedelta(days=8), now), 0)
+        self.assertEqual(restore_atp_checkpoint(state, checkpoint, now-timedelta(days=1), now), 1)
+        self.assertEqual(restore_atp_checkpoint(state, checkpoint, now-timedelta(days=1), now), 0)
+        self.assertEqual(state["telegram_alerts"], {"new": {}})
+        self.assertEqual(state["ranking_cache_v3"]["wta"], {"work": []})
+        self.assertEqual(state["ranking_cache_v3"]["atp"]["next_offset"], 1)
+        self.assertEqual(state["ranking_budget"]["count"], 8)
+
+    @patch.dict("os.environ", {"SPORTSTATS_API_KEY": "fake"})
+    @patch("tennis_rankings.requests.get")
+    def test_provider_offset_counts_skipped_rows_and_allows_distinct_players_tied_in_rank(self, get):
+        now = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
+        first = {"name": "A One", "rank": 1, "points": 100, "player_id": 1}
+        second = {"name": "B Two", "rank": 1, "points": 100, "player_id": 2}
+        first_page, second_page = Mock(headers={}), Mock(headers={})
+        first_page.json.return_value = {"success": True, "data": [first, {"rank": 1}],
+                                        "meta": {"total": 3, "offset": 0}}
+        second_page.json.return_value = {"success": True, "data": [second],
+                                         "meta": {"total": 3, "offset": 2}}
+        get.side_effect = [first_page, second_page]
+        state = {"ranking_cache_v3": {"wta": {"fetched_at": now.isoformat(),
+                                               "completed_ts": now.timestamp(), "rows": []}}}
+        refresh(state, now, Mock())
+        refresh(state, now+timedelta(minutes=15), Mock())
+        self.assertEqual([call.kwargs["params"]["offset"] for call in get.call_args_list], [0, 2])
+        self.assertEqual(state["ranking_cache_v3"]["atp"]["rows"], [first, second])
+
     def test_audit_deduplicates_and_uses_the_current_cache_without_network(self):
         now = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
         alert = {"message_id": 1, "match_id": "11", "created_at": now.isoformat(),

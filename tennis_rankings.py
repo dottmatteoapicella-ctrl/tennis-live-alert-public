@@ -58,7 +58,8 @@ def refresh(state, now, save):
             entry.pop("work", None)
             entry.pop("work_started_ts", None)
             entry.pop("work_fetched_at", None)
-        offset = len(work)
+            entry.pop("next_offset", None)
+        offset = entry.get("next_offset", len(work))
         budget["count"] += 1
         budget["last"] = ts
         budget["next_tour"] = "wta" if tour == "atp" else "atp"
@@ -80,25 +81,30 @@ def refresh(state, now, save):
             meta = meta if isinstance(meta, dict) else {}
             total = meta.get("total")
             has_more = meta.get("has_more")
+            if type(meta.get("offset")) is int and meta["offset"] != offset:
+                raise InvalidRankingPage("unexpected_offset")
             if not data and (not work or has_more is True or (type(total) is int and offset < total)):
                 raise InvalidRankingPage("unexpected_empty_page")
-            if not all(map(valid_player, data)):
-                raise InvalidRankingPage("invalid_player_row")
-            if {r["rank"] for r in work} & {r["rank"] for r in data}:
-                raise InvalidRankingPage("overlapping_ranks")
+            valid = [row for row in data if valid_player(row)]
+            if data and not valid:
+                raise InvalidRankingPage("no_valid_players")
+            if valid and not valid_page_order(work, valid):
+                raise InvalidRankingPage("overlapping_or_unordered_players")
             if not work:
                 entry.update(work_started_ts=ts, work_fetched_at=now.isoformat())
-            work.extend(data)
+            work.extend(valid)
             entry["work"] = work
+            entry["next_offset"] = offset + len(data)
             entry.pop("retry_at", None)
-            print("TENNIS_RANKING valid", tour, "offset", offset, "rows", len(data), "total", total)
+            print("TENNIS_RANKING valid", tour, "offset", offset, "rows", len(valid),
+                  "total", total, "invalid", len(data) - len(valid))
             if type(total) is int:
-                has_more = len(work) < total
+                has_more = entry["next_offset"] < total
             elif type(has_more) is not bool:
                 has_more = len(data) == PAGE_LIMIT
             if len(work) >= TARGET or not has_more:
                 entry.update(rows=work[:TARGET], fetched_at=now.isoformat(), completed_ts=ts)
-                for field in ("work", "work_started_ts", "work_fetched_at"):
+                for field in ("work", "work_started_ts", "work_fetched_at", "next_offset"):
                     entry.pop(field, None)
                 print("TENNIS_RANKING fetched",tour,len(entry["rows"]))
         except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
@@ -110,6 +116,43 @@ def refresh(state, now, save):
             print("TENNIS_RANKING unavailable", tour, "offset", offset, "reason", reason, "retained", len(work))
         save(state)
         return
+
+def valid_page_order(previous, page):
+    seen = {player_identity(row) for row in previous}
+    rank = previous[-1]["rank"] if previous else 0
+    for row in page:
+        identity = player_identity(row)
+        if identity in seen or row["rank"] < rank:
+            return False
+        seen.add(identity)
+        rank = row["rank"]
+    return True
+
+
+def player_identity(row):
+    player_id = row.get("player_id")
+    return ("id", player_id) if type(player_id) is int and player_id > 0 else ("name", key(row["name"]))
+
+
+def restore_atp_checkpoint(state, checkpoint, checkpoint_at, now):
+    """Restore a recent verified partial ATP ranking without replacing current data."""
+    cache = state.get("ranking_cache_v3", {})
+    current = cache.get("atp", {})
+    rows = checkpoint.get("ranking_cache_v3", {}).get("atp", {}).get("work", [])
+    if not isinstance(rows, list) or not rows or len(rows) > TARGET:
+        return 0
+    if not 0 <= (now - checkpoint_at).total_seconds() < TTL:
+        return 0
+    if ranking_source(state, "atp", now) is not None or len(current.get("work", [])) >= len(rows):
+        return 0
+    if not all(map(valid_player, rows)) or not valid_page_order([], rows):
+        return 0
+    entry = state.setdefault("ranking_cache_v3", {}).setdefault("atp", {})
+    entry.update(work=rows, work_started_ts=checkpoint_at.timestamp(),
+                 work_fetched_at=checkpoint_at.isoformat(), next_offset=len(rows))
+    state.setdefault("ranking_budget", {})["next_tour"] = "atp"
+    return len(rows)
+
 
 def ranking_tour(match):
     tour = str(match.get("tour") or "").strip().lower()
@@ -185,6 +228,7 @@ def stored_alert_coverage(state, now):
     """Use the same matcher on up to 30 unique recent, dated alerts."""
     from datetime import timedelta
     from tennis_form import stamp
+    from tennis_history_report import deciding_set_tour
 
     recent = []
     cutoff = now - timedelta(days=7)
@@ -200,6 +244,8 @@ def stored_alert_coverage(state, now):
         mid = str(row["match_id"])
         if mid in matches:
             continue
+        if ranking_tour(row) == "unknown":
+            row = dict(row, tour=deciding_set_tour(row))
         matches[mid] = (row, names)
         if len(matches) == 30:
             break

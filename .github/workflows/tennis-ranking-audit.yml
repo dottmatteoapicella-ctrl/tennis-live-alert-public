@@ -6,6 +6,9 @@ on:
     paths: ['.github/workflows/tennis-ranking-audit.yml']
 permissions:
   contents: read
+concurrency:
+  group: tennis-live-alert
+  cancel-in-progress: false
 jobs:
   audit:
     if: github.ref == 'refs/heads/main'
@@ -22,22 +25,50 @@ jobs:
           path: tennis-state.enc
           key: tennis-ranking-audit-${{ github.run_id }}
           restore-keys: tennis-encrypted-v1-
+      - run: mv tennis-state.enc "$RUNNER_TEMP/tennis-current.enc"
+      - uses: actions/cache/restore@v4
+        with:
+          path: tennis-state.enc
+          key: tennis-encrypted-v1-46842961355-1
       - name: Report aggregate ranking coverage
+        id: audit
         env:
           STATE_PASSWORD: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: |
-          test -s tennis-state.enc
           test -n "$STATE_PASSWORD"
           state="$(mktemp)"
-          trap 'rm -f "$state"' EXIT
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in tennis-state.enc -out "$state" -pass env:STATE_PASSWORD
-          python - "$state" <<'PY'
+          legacy="$(mktemp)"
+          patched="$(mktemp)"
+          trap 'rm -f "$state" "$legacy" "$patched"' EXIT
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$RUNNER_TEMP/tennis-current.enc" -out "$state" -pass env:STATE_PASSWORD
+          if [ -s tennis-state.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in tennis-state.enc -out "$legacy" -pass env:STATE_PASSWORD
+          fi
+          python - "$state" "$legacy" "$patched" <<'PY'
           import json
           import sys
           from datetime import datetime, timezone
           from pathlib import Path
-          from tennis_rankings import stored_alert_coverage
+          from tennis_rankings import restore_atp_checkpoint, stored_alert_coverage
 
           state = json.loads(Path(sys.argv[1]).read_text())
-          print("TENNIS_RANKING_AUDIT:", json.dumps(stored_alert_coverage(state, datetime.now(timezone.utc)), sort_keys=True))
+          legacy = Path(sys.argv[2]).read_text()
+          now = datetime.now(timezone.utc)
+          recovered = 0
+          if legacy:
+              checkpoint_at = datetime(2026, 12, 2, 8, 37, 25, tzinfo=timezone.utc)
+              recovered = restore_atp_checkpoint(state, json.loads(legacy), checkpoint_at, now)
+          if recovered:
+              Path(sys.argv[3]).write_text(json.dumps(state), encoding="utf-8")
+          print("TENNIS_RANKING_ATP_RESTORE:", json.dumps({"checkpoint_found": bool(legacy), "recovered": recovered}))
+          print("TENNIS_RANKING_AUDIT:", json.dumps(stored_alert_coverage(state, now), sort_keys=True))
           PY
+          if [ -s "$patched" ]; then
+            openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -in "$patched" -out tennis-state.enc -pass env:STATE_PASSWORD
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/save@v4
+        if: steps.audit.outputs.changed == 'true'
+        with:
+          path: tennis-state.enc
+          key: tennis-encrypted-v1-${{ github.run_id }}-${{ github.run_attempt }}
