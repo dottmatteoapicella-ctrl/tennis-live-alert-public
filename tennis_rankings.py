@@ -6,6 +6,8 @@ from collections import Counter
 
 import requests
 
+from tennis_form import stamp
+
 URL = "https://api.sportstatsapi.com/api/v1/tennis/rankings"
 PLAYER_URL = "https://api.sportstatsapi.com/api/v1/tennis/players"
 TTL = 7 * 86400
@@ -130,8 +132,6 @@ def abbreviated_key(name):
 
 
 def profile_candidate(state, now):
-    from tennis_form import stamp
-
     full_names = {"atp": {}, "wta": {}}
     for alert in state.get("telegram_alerts", {}).values():
         if not isinstance(alert, dict) or not alert.get("message_id"):
@@ -262,7 +262,18 @@ def restore_atp_checkpoint(state, checkpoint, checkpoint_at, now):
 
 def ranking_tour(match):
     tour = str(match.get("tour") or "").strip().lower()
-    if tour in ("challenger","challenger men","atp challenger"):
+    if tour == "challenger":
+        players = match.get("players")
+        if isinstance(players, dict):
+            circuits = {player.get("tour") for side in ("p1", "p2")
+                        if isinstance(player := players.get(side), dict)
+                        and player.get("tour") in ("atp", "wta")}
+            if len(circuits) == 1:
+                return circuits.pop()
+            if circuits:
+                return "unknown"
+        return "atp"
+    if tour in ("challenger men", "atp challenger"):
         return "atp"
     if tour in ("challenger women","wta challenger"):
         return "wta"
@@ -300,6 +311,34 @@ def match_player(index, player_key):
     return {"rank": row["rank"], "points": row["points"]}, "matched"
 
 
+def live_ranking_pair(match, tour, keys, now):
+    """Read verified singles rankings attached to the two live players."""
+    players = match.get("players")
+    if not isinstance(players, dict):
+        return None
+    rankings = []
+    checked_at = []
+    ids = set()
+    for side, expected in zip(("p1", "p2"), keys):
+        player = players.get(side)
+        if not isinstance(player, dict) or player.get("tour") != tour or player.get("is_doubles_team") is True:
+            return None
+        player_id = player.get("id")
+        if type(player_id) is not int or player_id <= 0 or player_id in ids or key(player.get("name")) != expected:
+            return None
+        rank = player.get("ranking")
+        points = player.get("ranking_points")
+        checked = stamp(player.get("ranking_checked_at"))
+        if (player.get("ranking_status") != "ranked" or type(rank) is not int or rank <= 0
+                or type(points) is not int or points < 0
+                or checked is None or not 0 <= (now - checked).total_seconds() < TTL):
+            return None
+        rankings.append({"rank": rank, "points": points})
+        checked_at.append(checked)
+        ids.add(player_id)
+    return rankings, min(checked_at).isoformat()
+
+
 def ranking_coverage(state, matches_and_names, now):
     """Count matches and the number affected by each reason."""
     indexes = {}
@@ -317,10 +356,12 @@ def ranking_coverage(state, matches_and_names, now):
         keys = [key(name) for name in (names or ())]
         if tour == "unknown":
             reasons = ["unsupported_tour"]
-        elif tour not in indexes:
-            reasons = ["cache_unavailable"]
         elif len(keys) != 2 or (keys[0] and keys[0] == keys[1]):
             reasons = ["invalid_pair"]
+        elif all(keys) and live_ranking_pair(match, tour, keys, now) is not None:
+            reasons = ["matched", "matched"]
+        elif tour not in indexes:
+            reasons = ["cache_unavailable"]
         else:
             reasons = [match_player(indexes[tour], player_key)[1] for player_key in keys]
         counts[f"matched_{reasons.count('matched')}"] += 1
@@ -371,7 +412,6 @@ def name_format_diagnostics(rows, names):
 def stored_alert_coverage(state, now):
     """Use the same matcher on up to 30 unique recent, dated alerts."""
     from datetime import timedelta
-    from tennis_form import stamp
     from tennis_history_report import deciding_set_tour
 
     recent = []
@@ -415,30 +455,42 @@ def enrich(state, match, names, favorite, now, save):
     if tour == "unknown":
         print("TENNIS_RANKING name_match unknown unsupported_tour")
         return "", None
-    source = ranking_source(state, tour, now)
-    if source is None:
-        print("TENNIS_RANKING name_match", tour, "cache_unavailable")
-        return "", None
-    rows, fetched_at, partial = source
     keys = [key(name) for name in names]
-    if len(keys) != 2 or keys[0] == keys[1]:
+    if len(keys) != 2 or not all(keys) or keys[0] == keys[1]:
         return "", None
-    index = index_players(rows, state.get("ranking_profile_names"))
-    found = []
-    for player_key in keys:
-        ranking, reason = match_player(index, player_key)
-        if ranking is None:
-            print("TENNIS_RANKING name_match", tour, reason)
+    live_rankings = live_ranking_pair(match, tour, keys, now)
+    if live_rankings is not None:
+        found, fetched_at = live_rankings
+        partial = False
+        provider = "LiveTennisAPI"
+        provider_site = "livetennisapi.com"
+        match_status = "matched_live"
+    else:
+        source = ranking_source(state, tour, now)
+        if source is None:
+            print("TENNIS_RANKING name_match", tour, "cache_unavailable")
             return "", None
-        found.append(ranking)
+        rows, fetched_at, partial = source
+        index = index_players(rows, state.get("ranking_profile_names"))
+        found = []
+        for player_key in keys:
+            ranking, reason = match_player(index, player_key)
+            if ranking is None:
+                print("TENNIS_RANKING name_match", tour, reason)
+                return "", None
+            found.append(ranking)
+        provider = "SportStatsAPI"
+        provider_site = "sportstatsapi.com"
+        match_status = "matched_partial" if partial else "matched"
     gap = abs(found[0]["rank"] - found[1]["rank"])
     points = abs(found[0]["points"] - found[1]["points"])
     better = found[favorite]["rank"] < found[1-favorite]["rank"] if favorite in (0,1) else None
-    print("TENNIS_RANKING name_match", tour, "matched_partial" if partial else "matched")
-    snapshot = dict(tour=tour, players=found, gap=gap, points_gap=points, favorite_better=better, fetched_at=fetched_at, partial=partial)
+    print("TENNIS_RANKING name_match", tour, match_status)
+    snapshot = dict(tour=tour, players=found, gap=gap, points_gap=points, favorite_better=better,
+                    fetched_at=fetched_at, partial=partial, source=provider)
     label = tour.upper() + (" (parziale)" if partial else "")
     text = "\n\n📊 Ranking " + label + "\n" + "\n".join(f"{n}: n. {r['rank']} ({r['points']} pt)" for n,r in zip(names,found))
     text += f"\nDifferenza: {gap} posizioni, {points} punti"
     if better is not None:
         text += "\nFavorito meglio classificato: " + ("SÌ" if better else "NO")
-    return text + "\nFonte: SportStatsAPI (sportstatsapi.com)", snapshot
+    return text + f"\nFonte: {provider} ({provider_site})", snapshot
