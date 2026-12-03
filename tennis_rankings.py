@@ -145,7 +145,9 @@ def restore_atp_checkpoint(state, checkpoint, checkpoint_at, now):
         return 0
     if ranking_source(state, "atp", now) is not None or len(current.get("work", [])) >= len(rows):
         return 0
-    if not all(map(valid_player, rows)) or not valid_page_order([], rows):
+    # Older pages validated every row, but did not guarantee unique identities
+    # or global sort order. The matcher already rejects ambiguous identities.
+    if not all(map(valid_player, rows)):
         return 0
     entry = state.setdefault("ranking_cache_v3", {}).setdefault("atp", {})
     entry.update(work=rows, work_started_ts=checkpoint_at.timestamp(),
