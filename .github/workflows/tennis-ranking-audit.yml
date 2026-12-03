@@ -1,0 +1,43 @@
+name: Tennis Ranking Audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tennis-ranking-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests
+      - uses: actions/cache/restore@v4
+        with:
+          path: tennis-state.enc
+          key: tennis-ranking-audit-${{ github.run_id }}
+          restore-keys: tennis-encrypted-v1-
+      - name: Report aggregate ranking coverage
+        env:
+          STATE_PASSWORD: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          test -s tennis-state.enc
+          test -n "$STATE_PASSWORD"
+          state="$(mktemp)"
+          trap 'rm -f "$state"' EXIT
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in tennis-state.enc -out "$state" -pass env:STATE_PASSWORD
+          python - "$state" <<'PY'
+          import json
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from tennis_rankings import stored_alert_coverage
+
+          state = json.loads(Path(sys.argv[1]).read_text())
+          print("TENNIS_RANKING_AUDIT:", json.dumps(stored_alert_coverage(state, datetime.now(timezone.utc)), sort_keys=True))
+          PY
