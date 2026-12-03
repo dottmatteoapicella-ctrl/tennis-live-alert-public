@@ -10,6 +10,7 @@ import requests
 
 import telegram_channel
 import tennis_rankings
+import tennis_t4_live
 from tennis_form import stamp
 
 
@@ -83,7 +84,7 @@ def market_candidates(state, board, now):
 
     sent = {r.get("t4_odds_id") for r in state["telegram_alerts"].values() if r.get("alert_type") == STRATEGY}
     counts = Counter()
-    candidates = []
+    candidates, needs_ranking = [], []
     for row in board:
         if not isinstance(row, dict) or row.get("in_play") is not False:
             continue
@@ -124,22 +125,25 @@ def market_candidates(state, board, now):
             continue
         favorite = prices.index(min(prices))
         tour = "wta" if "wta" in words or "women" in words else "atp"
+        candidate = dict(fixture_id=fixture_id, start=start, names=names, prices=prices,
+                         favorite=favorite, league=league, polled=polled, tour=tour)
         index, ranked_at = indexes.get(tour, ({}, None))
         entries = [index.get(tennis_rankings.key(n), []) for n in names]
         if any(len(found) != 1 or not tennis_rankings.valid_player(found[0]) for found in entries):
-            counts["ranking_unverified"] += 1
+            counts["ranking_identity_unverified" if index else "ranking_cache_unavailable"] += 1
+            needs_ranking.append(candidate)
             continue
         ranks = [found[0]["rank"] for found in entries]
         ids = [found[0].get("player_id") for found in entries]
         if not all(type(pid) is int and pid > 0 for pid in ids) or ids[0] == ids[1]:
-            counts["ranking_unverified"] += 1
+            counts["ranking_player_id_unverified"] += 1
+            needs_ranking.append(candidate)
             continue
         if ranks[favorite] <= ranks[1 - favorite]:
             continue
-        candidates.append(dict(fixture_id=fixture_id, start=start, names=names, ids=ids, ranks=ranks,
-                               prices=prices, favorite=favorite, league=league, ranked_at=ranked_at, polled=polled,
-                               tour=tour))
-    return candidates, counts
+        candidates.append({**candidate, "ids": ids, "ranks": ranks, "ranked_at": ranked_at,
+                           "provider": "SportStatsAPI"})
+    return candidates, needs_ranking, counts
 
 
 def verify_history(payload, candidate, now):
@@ -185,31 +189,49 @@ def verify_history(payload, candidate, now):
     return (matches[0], [won for _, won in recent]), "qualified"
 
 
-def scan(state, board, now, dry_run, chat_id, send, save):
-    candidates, counts = market_candidates(state, board, now)
+def scan(state, board, now, dry_run, chat_id, send, save, live_key=None):
+    candidates, needs_ranking, counts = market_candidates(state, board, now)
     stats = state.setdefault("t4_scan", {})
     if stats.get("day") != now.date().isoformat():
         stats.clear()
         stats.update(day=now.date().isoformat(), attempts={})
     attempts = stats["attempts"]
     cutoff = (now - timedelta(hours=2)).isoformat()
+    if needs_ranking and not dry_run and live_key:
+        fixtures, reason = tennis_t4_live.upcoming(state, live_key, now, save)
+        counts[reason] += 1
+        candidates.extend(tennis_t4_live.recover_rankings(
+            needs_ranking, fixtures, now, FIXTURE_TIME_TOLERANCE, counts,
+        ))
     due = [c for c in candidates if attempts.get(c["fixture_id"], "") <= cutoff]
     counts["candidates"] = len(candidates)
     if due and not dry_run:
         candidate = min(due, key=lambda c: (attempts.get(c["fixture_id"], ""), c["start"]))
         favorite = candidate["favorite"]
-        payload, reason = request(state, now, save, "history", params={
-            "team_id": candidate["ids"][favorite], "discipline": "singles",
-            "date_from": (now - timedelta(days=120)).date().isoformat(),
-            "date_to": candidate["start"].date().isoformat(), "limit": 100,
-        })
-        if reason != "budget_or_key":
+        player_id = candidate["ids"][favorite]
+        result = None
+        if candidate["provider"] == "LiveTennisAPI":
+            payload, reason = tennis_t4_live.fetch(state, live_key, now, save, "t4_history", "history/matches", {
+                "player": player_id, "draw": "singles", "from": (now - timedelta(days=120)).isoformat(),
+                "to": now.isoformat(), "limit": 100,
+            })
+            if payload is not None:
+                form, reason = tennis_t4_live.form(payload, player_id, now)
+                if form is not None:
+                    result = candidate["fixture"], form
+        else:
+            payload, reason = request(state, now, save, "history", params={
+                "team_id": player_id, "discipline": "singles",
+                "date_from": (now - timedelta(days=120)).date().isoformat(),
+                "date_to": candidate["start"].date().isoformat(), "limit": 100,
+            })
+            if payload is not None:
+                result, reason = verify_history(payload, candidate, now)
+        if reason not in ("budget_or_key", "live_budget_or_key"):
             attempts[candidate["fixture_id"]] = now.isoformat()
             save(state)
-        if payload is not None:
-            result, reason = verify_history(payload, candidate, now)
-            if result and publish(state, candidate, *result, chat_id, send, save):
-                counts["sent"] += 1
+        if result and publish(state, candidate, *result, chat_id, send, save):
+            counts["sent"] += 1
         counts[reason] += 1
     print("TENNIS_T4_CYCLE:", dict(counts))
 
@@ -218,7 +240,10 @@ def publish(state, candidate, fixture, form, chat_id, send, save):
     now = datetime.now(timezone.utc)
     start = min(candidate["start"], stamp(fixture["start_at"]))
     match_id = fixture["id"]
-    alert_id = f"sportstats:{match_id}:T4"
+    provider = candidate["provider"]
+    live = provider == "LiveTennisAPI"
+    stored_id = str(match_id) if live else f"sportstats:{match_id}"
+    alert_id = f"{stored_id}:T4"
     if (alert_id in state["telegram_alerts"] or not now < start <= now + WINDOW
             or now - candidate["polled"] > QUOTE_MAX_AGE):
         return False
@@ -230,11 +255,18 @@ def publish(state, candidate, fixture, form, chat_id, send, save):
              f"Inizio previsto: {kickoff} (ora italiana)", ""]
     if surface:
         lines.append(f"Superficie: {surface}")
+    from tennis_bot_nuovo import pair_key
+    pair = pair_key(*names)
+    if any(row.get("alert_type") == STRATEGY and pair_key(*row["players"]) == pair
+           and abs(stamp(row["scheduled_time"]) - start) <= FIXTURE_TIME_TOLERANCE
+           for row in state["telegram_alerts"].values()):
+        return False
+    site = "livetennisapi.com" if live else "sportstatsapi.com"
     lines.extend(["💰 QUOTE PRE-MATCH", *(f"{name}: {q:.2f}" for name, q in zip(names, prices)),
                   f"Ranking: {names[0]} n. {ranks[0]} · {names[1]} n. {ranks[1]}",
                   f"Favorito: {names[favorite]} · ultime 10: {sum(form)}V–{10 - sum(form)}S",
                   f"Esito positivo se vince {names[1 - favorite]} (sfavorito).",
-                  "Quote: bet365 via MoviOdds · Dati: SportStatsAPI (https://sportstatsapi.com)"])
+                  f"Quote: bet365 via MoviOdds · Dati: {provider} (https://{site})"])
     message = "\n".join(lines)
     try:
         message_id = send(chat_id, message)
@@ -243,12 +275,12 @@ def publish(state, candidate, fixture, form, chat_id, send, save):
         return False
     if type(message_id) is not int or message_id <= 0:
         return False
-    record = dict(match_id=f"sportstats:{match_id}", t4_match_id=match_id, t4_odds_id=candidate["fixture_id"],
+    record = dict(match_id=stored_id, t4_match_id=match_id, t4_odds_id=candidate["fixture_id"],
                   t4_player_ids=candidate["ids"], alert_type=STRATEGY, players=names, favorite_idx=favorite,
                   message_id=message_id, text=message, finalized=False, created_at=now.isoformat(),
                   scheduled_time=start.isoformat(), tour=candidate["tour"], surface=surface,
                   ranking=dict(players=[{"rank": rank} for rank in ranks], gap=abs(ranks[0] - ranks[1]),
-                               source="SportStatsAPI", fetched_at=candidate["ranked_at"]),
+                               source=provider, fetched_at=candidate["ranked_at"]),
                   t4_prices=prices, t4_form=form,
                   t4_quote_polled_at=candidate["polled"].isoformat())
     state["telegram_alerts"][alert_id] = record
@@ -267,7 +299,8 @@ def follow_up(state, now, token, chat_id, send, save):
                 save(state)
             break
     cutoff = (now - timedelta(hours=2)).isoformat()
-    due = [r for r in alerts if (now - stamp(r["scheduled_time"]) >= timedelta(hours=2)
+    due = [r for r in alerts if (r["match_id"].startswith("sportstats:")
+                                and now - stamp(r["scheduled_time"]) >= timedelta(hours=2)
                                 and r.get("t4_result_attempt", "") <= cutoff)]
     if not due:
         return

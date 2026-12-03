@@ -156,11 +156,21 @@ def update_from_matches(state, matches, token, chat_id):
         players = match.get("players") or {}
         p1 = (players.get("p1") or {}).get("name")
         p2 = (players.get("p2") or {}).get("name")
-        if [p1, p2] != record.get("players"):
+        is_t4 = record.get("alert_type") == "t4_prematch"
+        sides = None
+        if is_t4:
+            ids = [(players.get(side) or {}).get("id") for side in ("p1", "p2")]
+            stored = record.get("t4_player_ids", [])
+            if len(stored) == 2 and ids in (stored, stored[::-1]):
+                sides = [stored.index(pid) for pid in ids]
+        if (is_t4 and sides is None) or (not is_t4 and [p1, p2] != record.get("players")):
             counts["player_mismatch"] += 1
             continue
-        if retired_final(match):
-            marker = "⚪ PARTITA TERMINATA PER RITIRO — ESCLUSA DALLE STATISTICHE"
+        t4_void = is_t4 and (match.get("status") == "cancelled" or
+                            (match.get("status") == "completed" and match.get("outcome") in {"retired", "walkover", "default"}))
+        if retired_final(match) or t4_void:
+            marker = ("⚪ ESITO NEUTRO — RITIRO, FORFAIT O ANNULLAMENTO" if is_t4
+                      else "⚪ PARTITA TERMINATA PER RITIRO — ESCLUSA DALLE STATISTICHE")
             body = record["text"]+"\n\n"+marker
             try:
                 response = requests.post(f"https://api.telegram.org/bot{token}/editMessageText",
@@ -172,7 +182,7 @@ def update_from_matches(state, matches, token, chat_id):
             except (requests.RequestException, ValueError):
                 counts["edit_failed"] += 1
                 continue
-            record.update(finalized=True,result_marker=marker,neutral_reason="retired")
+            record.update(finalized=True,result_marker=marker,neutral_reason="t4_void" if is_t4 else "retired")
             telegram_channel.queue_final(record, body)
             if record.get("alert_type") == "break_recovery":
                 record["break_outcome"]="neutral"
@@ -195,7 +205,9 @@ def update_from_matches(state, matches, token, chat_id):
             continue
         winner, sets, games = result
         kind = record.get("alert_type")
-        if kind == "favorito_primo_set":
+        if is_t4:
+            winner = sides[winner]
+        if kind in ("favorito_primo_set", "t4_prematch"):
             favorite = record.get("favorite_idx")
             if favorite not in (0, 1):
                 counts["invalid_record"] += 1
@@ -211,9 +223,8 @@ def update_from_matches(state, matches, token, chat_id):
             counts["invalid_record"] += 1
             continue
         marker = "✅ PRONOSTICO CONFERMATO" if success else "❌ PRONOSTICO NON CONFERMATO"
-        body = (record["text"] + "\n\n" + marker +
-                "\n🏁 RISULTATO FINALE: " + f"{sets[0]}-{sets[1]} set" +
-                "\n🎾 Set: " + games +
+        scores = "" if is_t4 else ("\n🏁 RISULTATO FINALE: " + f"{sets[0]}-{sets[1]} set" + "\n🎾 Set: " + games)
+        body = (record["text"] + "\n\n" + marker + scores +
                 "\n🏆 Vincitore: " + record["players"][winner])
         try:
             response = requests.post(

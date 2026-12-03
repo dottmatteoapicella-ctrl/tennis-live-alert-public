@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 import tennis_t4 as t4
+import tennis_t4_live
+import tennis_telegram_outcomes
 from channel_period_report import summarize
 from tennis_history_report import outcome
 
@@ -119,3 +121,69 @@ class T4Test(unittest.TestCase):
         self.assertEqual(outcome(record), "success")
         self.assertEqual(record["winner_idx"], 1)
         self.assertIn("Paolo Bianchi", record["channel_final_text"])
+
+    def live_fixture(self):
+        return {
+            "id": 4242, "status": "upcoming", "tour": "challenger", "draw": "singles",
+            "scheduled_time": self.start.isoformat(), "surface": "hard",
+            "players": {
+                "p1": {"id": 222, "name": "Paolo Bianchi", "tour": "atp", "ranking_status": "ranked",
+                       "ranking": 50, "ranking_points": 1001, "ranking_checked_at": self.now.isoformat()},
+                "p2": {"id": 111, "name": "Mario Rossi", "tour": "atp", "ranking_status": "ranked",
+                       "ranking": 51, "ranking_points": 1000, "ranking_checked_at": self.now.isoformat()},
+            },
+        }
+
+    def live_history(self):
+        rows = []
+        for old in self.history:
+            favorite_won = old["competitor1"]["winner"]
+            games = [[6, 6], [3, 3]] if favorite_won else [[3, 3], [6, 6]]
+            rows.append({
+                "id": old["id"], "status": "completed", "outcome": "completed", "draw": "singles",
+                "scheduled_time": old["start_at"], "score": {"games": games},
+                "players": {"p1": {"id": 111}, "p2": {"id": old["competitor2"]["id"] + 1000}},
+            })
+        return {"data": rows, "meta": {"has_more": False}}
+
+    @patch.dict("os.environ", {"TELEGRAM_CHANNEL_ID": "channel"})
+    @patch("tennis_t4.datetime")
+    @patch("tennis_t4_live.fetch")
+    def test_upcoming_ranking_fallback_and_market_order(self, fetch, clock):
+        self.state["ranking_cache_v3"].clear()
+        fixture = self.live_fixture()
+        fetch.side_effect = [
+            ({"data": [fixture], "meta": {"has_more": False}}, "ok"),
+            (self.live_history(), "ok"),
+        ]
+        clock.now.return_value = self.now
+        send, save = Mock(side_effect=[101, 202]), Mock()
+        t4.scan(self.state, self.board, self.now, False, "primary", send, save, "key")
+        t4.scan(self.state, self.board, self.now, False, "primary", send, save, "key")
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(fetch.call_args.args[-1]["player"], 111)
+        self.assertEqual(send.call_count, 2)
+        record = self.state["telegram_alerts"]["4242:T4"]
+        self.assertEqual(record["t4_player_ids"], [111, 222])
+        self.assertEqual(record["ranking"]["source"], "LiveTennisAPI")
+        self.assertEqual(record["ranking"]["gap"], 1)
+
+        played = deepcopy(fixture)
+        played.update(status="completed", outcome="completed", score={"games": [[6, 6], [0, 0]]})
+        with patch("tennis_telegram_outcomes.requests.post") as edit:
+            edit.return_value.json.return_value = {"ok": True}
+            tennis_telegram_outcomes.update_from_matches(self.state, [played], "token", "primary")
+        self.assertEqual(outcome(record), "success")
+        self.assertEqual(record["winner_idx"], 1)
+
+    def test_fallback_rejects_unverified_rank_and_incomplete_history(self):
+        self.state["ranking_cache_v3"].clear()
+        _, candidates, counts = t4.market_candidates(self.state, self.board, self.now)
+        fixture = self.live_fixture()
+        fixture["players"]["p2"]["ranking_status"] = "unverified"
+        self.assertEqual(tennis_t4_live.recover_rankings(
+            candidates, [fixture], self.now, t4.FIXTURE_TIME_TOLERANCE, counts,
+        ), [])
+        incomplete = self.live_history()
+        incomplete["meta"]["has_more"] = True
+        self.assertEqual(tennis_t4_live.form(incomplete, 111, self.now), (None, "live_history_incomplete"))
