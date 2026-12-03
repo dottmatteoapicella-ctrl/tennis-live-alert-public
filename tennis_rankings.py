@@ -226,6 +226,41 @@ def report_live_coverage(state, matches_and_names, now):
           json.dumps(ranking_coverage(state, matches_and_names, now), sort_keys=True))
 
 
+def name_format_diagnostics(rows, names):
+    """Compare possible name formats without using them to enrich alerts."""
+    def initials(parts):
+        return {(part, tuple(sorted(other[0] for i, other in enumerate(parts) if i != j)))
+                for j, part in enumerate(parts) if len(part) >= 3 and len(parts) >= 2}
+
+    def paths(value):
+        bare = re.sub(r"\s*\([A-Za-z]{2,3}\)\s*$", "", value)
+        parts = key(bare)
+        return parts, "".join(parts)
+
+    names = {name for name in names if isinstance(name, str) and key(name)}
+    exact = index_players(rows)
+    compact = Counter()
+    initial = Counter()
+    tokens = set()
+    ranking_initials = 0
+    for row in rows:
+        parts, joined = paths(row["name"])
+        compact[joined] += 1
+        initial.update(initials(parts))
+        tokens.update(part for part in parts if len(part) >= 3)
+        ranking_initials += any(len(part) == 1 for part in parts)
+
+    result = Counter(sample_players=len(names), cache_names_with_initials=ranking_initials)
+    for name in names:
+        parts, joined = paths(name)
+        result["sample_names_with_initials"] += any(len(part) == 1 for part in parts)
+        result["exact_matches"] += match_player(exact, key(name))[0] is not None
+        result["compact_unique_candidates"] += compact[joined] == 1
+        result["initial_unique_candidates"] += any(initial[k] == 1 for k in initials(parts))
+        result["players_sharing_long_token"] += bool(tokens.intersection(parts))
+    return result
+
+
 def stored_alert_coverage(state, now):
     """Use the same matcher on up to 30 unique recent, dated alerts."""
     from datetime import timedelta
@@ -252,6 +287,7 @@ def stored_alert_coverage(state, now):
         if len(matches) == 30:
             break
     caches = {}
+    formats = {}
     for tour in ("atp", "wta"):
         source = ranking_source(state, tour, now)
         if source is None:
@@ -259,8 +295,11 @@ def stored_alert_coverage(state, now):
         else:
             rows, as_of, partial = source
             caches[tour] = {"available": True, "positions": len(rows), "as_of": as_of, "partial": partial}
+            formats[tour] = name_format_diagnostics(
+                rows, (name for row, names in matches.values() if ranking_tour(row) == tour for name in names),
+            )
     return {"cache": caches, "sample_size": len(matches),
-            "by_tour": ranking_coverage(state, matches.values(), now)}
+            "by_tour": ranking_coverage(state, matches.values(), now), "name_formats": formats}
 
 
 def enrich(state, match, names, favorite, now, save):
