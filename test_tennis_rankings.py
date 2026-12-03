@@ -4,10 +4,31 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch, Mock
 from datetime import datetime, timezone, timedelta
-from tennis_rankings import enrich, refresh, report_live_coverage
+from tennis_rankings import enrich, refresh, report_live_coverage, stored_alert_coverage
 import tennis_bot_nuovo
 
 class RankingTests(unittest.TestCase):
+    def test_audit_deduplicates_and_uses_the_current_cache_without_network(self):
+        now = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
+        alert = {"message_id": 1, "match_id": "11", "created_at": now.isoformat(),
+                 "tour": "challenger", "players": ["One A", "B Two"]}
+        state = {"telegram_alerts": {
+            "first": alert, "duplicate": dict(alert, message_id=2),
+            "wta": dict(alert, match_id="12", tour="wta"),
+            "old": dict(alert, match_id="13", created_at=(now-timedelta(days=8)).isoformat()),
+        }, "ranking_cache_v3": {"atp": {
+            "work": [{"name": "A One", "rank": 20, "points": 100}],
+            "work_fetched_at": now.isoformat(), "work_started_ts": now.timestamp(),
+        }}}
+        with patch("tennis_rankings.requests.get") as get:
+            audit = stored_alert_coverage(state, now)
+        get.assert_not_called()
+        self.assertEqual(audit["sample_size"], 2)
+        self.assertTrue(audit["cache"]["atp"]["partial"])
+        self.assertEqual(audit["by_tour"]["atp"]["matched_1"], 1)
+        self.assertEqual(audit["by_tour"]["wta"]["reasons"], {"cache_unavailable": 1})
+        self.assertNotIn("One A", json.dumps(audit))
+
     def test_main_refreshes_rankings_when_live_budget_is_exhausted(self):
         state = {}
         env = dict.fromkeys(

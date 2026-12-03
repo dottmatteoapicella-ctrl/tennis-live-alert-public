@@ -148,8 +148,8 @@ def match_player(index, player_key):
     return {"rank": row["rank"], "points": row["points"]}, "matched"
 
 
-def report_live_coverage(state, matches_and_names, now):
-    """Log match counts and the number of matches affected by each reason."""
+def ranking_coverage(state, matches_and_names, now):
+    """Count matches and the number affected by each reason."""
     indexes = {}
     for tour in ("atp", "wta"):
         source = ranking_source(state, tour, now)
@@ -173,7 +173,46 @@ def report_live_coverage(state, matches_and_names, now):
             reasons = [match_player(indexes[tour], player_key)[1] for player_key in keys]
         counts[f"matched_{reasons.count('matched')}"] += 1
         counts["reasons"].update(set(reasons) - {"matched"})
-    print("TENNIS_RANKING metadata live_coverage", json.dumps(coverage, sort_keys=True))
+    return coverage
+
+
+def report_live_coverage(state, matches_and_names, now):
+    print("TENNIS_RANKING metadata live_coverage",
+          json.dumps(ranking_coverage(state, matches_and_names, now), sort_keys=True))
+
+
+def stored_alert_coverage(state, now):
+    """Use the same matcher on up to 30 unique recent, dated alerts."""
+    from datetime import timedelta
+    from tennis_form import stamp
+
+    recent = []
+    cutoff = now - timedelta(days=7)
+    for row in state.get("telegram_alerts", {}).values():
+        if not isinstance(row, dict) or not row.get("message_id") or not row.get("match_id"):
+            continue
+        when = stamp(row.get("created_at"))
+        names = row.get("players")
+        if when and cutoff <= when <= now and isinstance(names, list) and len(names) == 2:
+            recent.append((when, row, names))
+    matches = {}
+    for _, row, names in sorted(recent, key=lambda item: item[0], reverse=True):
+        mid = str(row["match_id"])
+        if mid in matches:
+            continue
+        matches[mid] = (row, names)
+        if len(matches) == 30:
+            break
+    caches = {}
+    for tour in ("atp", "wta"):
+        source = ranking_source(state, tour, now)
+        if source is None:
+            caches[tour] = {"available": False}
+        else:
+            rows, as_of, partial = source
+            caches[tour] = {"available": True, "positions": len(rows), "as_of": as_of, "partial": partial}
+    return {"cache": caches, "sample_size": len(matches),
+            "by_tour": ranking_coverage(state, matches.values(), now)}
 
 
 def enrich(state, match, names, favorite, now, save):
