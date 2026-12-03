@@ -1,0 +1,54 @@
+name: Report periodici tennis
+on:
+  schedule:
+    - cron: '15 8 * * *'
+      timezone: Europe/Rome
+    - cron: '0 9 1 * *'
+      timezone: Europe/Rome
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/channel-period-report.yml'
+      - 'channel_period_report.py'
+permissions:
+  contents: read
+concurrency:
+  group: channel-period-report
+  cancel-in-progress: false
+jobs:
+  report:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests
+      - name: Ripristina archivio cifrato
+        uses: actions/cache/restore@v4
+        with:
+          path: tennis-state.enc
+          key: channel-report-read-${{ github.run_id }}
+          restore-keys: tennis-encrypted-v1-
+          fail-on-cache-miss: true
+      - name: Genera report
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          REPORT_EVENT: ${{ github.event_name }}
+          REPORT_CRON: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          mode=preview
+          if [[ "$REPORT_EVENT" == schedule && "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            case "$REPORT_CRON" in
+              '15 8 * * *') mode=daily ;;
+              '0 9 1 * *') mode=monthly ;;
+              *) echo "::error::Schedulazione report non riconosciuta."; exit 1 ;;
+            esac
+          fi
+          python channel_period_report.py "$mode"
