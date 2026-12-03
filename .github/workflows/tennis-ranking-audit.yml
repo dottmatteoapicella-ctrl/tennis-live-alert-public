@@ -55,12 +55,15 @@ jobs:
           legacy = Path(sys.argv[2]).read_text()
           now = datetime.now(timezone.utc)
           recovered = 0
+          historical_rows = None
           if legacy:
               checkpoint_at = datetime(2026, 12, 2, 8, 37, 25, tzinfo=timezone.utc)
-              recovered = restore_atp_checkpoint(state, json.loads(legacy), checkpoint_at, now)
+              archive = json.loads(legacy)
+              historical_rows = len(archive.get("ranking_cache_v3", {}).get("atp", {}).get("work", []))
+              recovered = restore_atp_checkpoint(state, archive, checkpoint_at, now)
           if recovered:
               Path(sys.argv[3]).write_text(json.dumps(state), encoding="utf-8")
-          print("TENNIS_RANKING_ATP_RESTORE:", json.dumps({"checkpoint_found": bool(legacy), "recovered": recovered}))
+          print("TENNIS_RANKING_ATP_RESTORE:", json.dumps({"checkpoint_found": bool(legacy), "historical_rows": historical_rows, "recovered": recovered}))
           print("TENNIS_RANKING_AUDIT:", json.dumps(stored_alert_coverage(state, now), sort_keys=True))
           PY
           if [ -s "$patched" ]; then

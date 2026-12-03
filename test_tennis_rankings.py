@@ -10,16 +10,18 @@ import tennis_bot_nuovo
 class RankingTests(unittest.TestCase):
     def test_restores_only_recent_valid_atp_rows_and_keeps_current_state(self):
         now = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
-        rows = [{"name": "A One", "rank": 1, "points": 100}]
+        rows = [{"name": "A One", "rank": 1, "points": 100},
+                {"name": "B Two", "rank": 2, "points": 90},
+                {"name": "A One", "rank": 1, "points": 100}]
         checkpoint = {"ranking_cache_v3": {"atp": {"work": rows}}, "telegram_alerts": {"old": {}}}
         state = {"ranking_cache_v3": {"wta": {"work": []}}, "telegram_alerts": {"new": {}},
                  "ranking_budget": {"day": "2026-12-03", "count": 8}}
         self.assertEqual(restore_atp_checkpoint(state, checkpoint, now-timedelta(days=8), now), 0)
-        self.assertEqual(restore_atp_checkpoint(state, checkpoint, now-timedelta(days=1), now), 1)
+        self.assertEqual(restore_atp_checkpoint(state, checkpoint, now-timedelta(days=1), now), 3)
         self.assertEqual(restore_atp_checkpoint(state, checkpoint, now-timedelta(days=1), now), 0)
         self.assertEqual(state["telegram_alerts"], {"new": {}})
         self.assertEqual(state["ranking_cache_v3"]["wta"], {"work": []})
-        self.assertEqual(state["ranking_cache_v3"]["atp"]["next_offset"], 1)
+        self.assertEqual(state["ranking_cache_v3"]["atp"]["next_offset"], 3)
         self.assertEqual(state["ranking_budget"]["count"], 8)
 
     @patch.dict("os.environ", {"SPORTSTATS_API_KEY": "fake"})
