@@ -20,6 +20,11 @@ class T5Tests(unittest.TestCase):
             return live_quote(rows, ("A","B"), 1, ([3,1], [6,1]), kickoff, now, now, lambda a,b: a==b)
         self.assertEqual(find([m])["odds"], 1.5)
         self.assertEqual(find([m])["score"], "3-6,1-1")
+        alternate = [dict(quote, group_name="Match Winner") for quote in m["quotes"]]
+        self.assertEqual(find([dict(m, quotes=alternate)])["odds"], 1.5)
+        for override in (dict(phase="prematch"), dict(phase=None), dict(period="2"),
+                         dict(group_id="83"), dict(active=False)):
+            self.assertIsNone(find([dict(m, quotes=[dict(quote, **override) for quote in alternate])]))
         self.assertIsNone(find([m,m]))
         self.assertIsNone(find([dict(m, score="6-3,2-1")]))
         self.assertIsNone(find([dict(m, group_status={
