@@ -42,7 +42,7 @@ def outcome(r):
         return "pending"
     if r.get("neutral_reason") in ("retired", "t4_void"):
         return "neutral"
-    if r.get("alert_type") == "break_recovery":
+    if r.get("alert_type") in {"break_recovery", "underdog_break_recovery"}:
         v = r.get("break_outcome")
         return v if v in ("success", "failure", "neutral") else "unknown"
     return {"✅ PRONOSTICO CONFERMATO":"success", "❌ PRONOSTICO NON CONFERMATO":"failure"}.get(r.get("result_marker"), "unknown")
@@ -216,7 +216,8 @@ DECIDING_SET_BANDS = tuple(
 
 
 def report(state):
-    rows = [r for r in state.get("telegram_alerts", {}).values() if r.get("message_id")]
+    rows = [r for r in state.get("telegram_alerts", {}).values()
+            if r.get("message_id") and r.get("alert_type") != "underdog_break_recovery"]
     favorite_comeback_report(rows)
     deciding_set_report(rows)
     print("TENNIS_T2_LAY_SHADOW:", json.dumps(t2_lay_report(state), sort_keys=True))

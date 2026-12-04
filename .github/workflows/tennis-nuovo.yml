@@ -66,6 +66,7 @@ jobs:
           grep -E '^TENNIS_RANKING (schema|metadata|valid|incomplete|fetched|unavailable|name_match) ' /tmp/tennis-run.log || true
           grep -E '^TENNIS_T2_LAY_PROVIDER: (configured|unconfigured)$' /tmp/tennis-run.log || true
           grep -E '^TENNIS_T4_(CYCLE|DELIVERY|RESULT): ' /tmp/tennis-run.log || true
+          grep -E '^TENNIS_T3_UNDERDOG pending=[0-9]+ recovered=[0-9]+ delivered=[0-9]+$' /tmp/tennis-run.log || true
           grep -E '^(Invio canale Telegram|Aggiornamento esito nel canale Telegram) (confermato|fallito|da ritentare)$' /tmp/tennis-run.log || true
           if [ "$rc" -eq 0 ]; then
             echo "Controllo completato."

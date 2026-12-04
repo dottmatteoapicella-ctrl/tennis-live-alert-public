@@ -30,6 +30,8 @@ def load_report_state():
 
 def classify(row):
     strategies = {"favorito_primo_set": "T1", "rimonta_terzo_set": "T2", "break_recovery": "T3", T4: "T4"}
+    if row.get("alert_type") == "underdog_break_recovery":
+        return "T3 sfavorita", outcome(row), False
     label = strategies.get(row.get("alert_type"), "Altri")
     return label, outcome(row), label == "T1" and row.get("t5_shadow") is True
 
@@ -71,6 +73,8 @@ def summarize(state, channel, start, end, quote_rows=None):
 
 
 def render_line(label, counts):
+    if label == "T3 sfavorita":
+        return f"{label} · Recuperi verificati: {counts['success']}"
     positive = counts["success"]
     negative = counts["failure"]
     verified = positive + negative

@@ -54,7 +54,8 @@ def break_result(record, match):
     if not isinstance(score, dict) or score.get("stale") is True:
         return None
     games = score_of(match)
-    idx, side = record.get("set_idx"), record.get("favorite_idx")
+    idx = record.get("set_idx")
+    side = record.get("recovery_idx", record.get("favorite_idx"))
     if not games or not isinstance(idx, int) or idx < 0 or side not in (0,1) or idx >= len(games[0]):
         return None
     a,b = games[side][idx], games[1-side][idx]
@@ -67,7 +68,7 @@ def break_result(record, match):
     # With an odd game count, server order is unknown. Do not infer recovery.
     if set_winner(a,b) is None:
         return None
-    # If the favorite never won another game, recovery was impossible.
+    # If the tracked player never won another game, recovery was impossible.
     if a == old[0]:
         return "failure", a, b
     # A skipped intermediate score may have contained a recovery.
