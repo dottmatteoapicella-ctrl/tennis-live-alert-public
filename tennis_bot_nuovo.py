@@ -1080,11 +1080,11 @@ def main():
                     if t5:
                         quote_alerts[f"T5_{quote_reason}"] += 1
                     message += tennis_t5.telegram_label(quote) if t5 else "\n\n" + tennis_t5.quote_text(quote)
-                message_id = send_telegram(
-                    token,
-                    chat_id,
-                    message
-                )
+                try:
+                    message_id = send_telegram(token, chat_id, message)
+                except (requests.RequestException, ValueError):
+                    print("TENNIS_TELEGRAM alert_send_failed", alert_type)
+                    continue
                 if message_id is not None:
                     state["telegram_alerts"][alert_id] = {
                         "match_id": match_id,
