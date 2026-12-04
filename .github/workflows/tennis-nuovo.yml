@@ -61,6 +61,7 @@ jobs:
           # Refresh limited tennis market feed
           rc=0
           python tennis_bot_nuovo.py > /tmp/tennis-run.log 2>&1 || rc=$?
+          grep -E '^MOVIODDS_USAGE [0-9T:+.Z-]+ (odds|results|other) ([1-5][0-9]{2}|transport)$' /tmp/tennis-run.log || true
           grep -E '^Diagnostica MoviOdds: (HTTP [0-9]{3}( (JSON|HTML|altro))?|bytes [0-9]+|corpo (vuoto|HTML|JSON|altro)|redirect non seguito|[A-Za-z]+Error|[A-Za-z]*Timeout|formato inatteso|JSON non valido|autenticazione e risposta OK|quote in cache soltanto)$' /tmp/tennis-run.log || true
           grep -E '^Budget tennis: live=[0-9]+ detail=[0-9]+ results=[0-9]+ total=[0-9]+ blocked=[01]$|^Recupero tennis: pending=[0-9]+ due=[01]$|^Statistiche Break Recovery:.*$|^Recupero tennis elenco: rows=[0-9]+ matched=[0-9]+$' /tmp/tennis-run.log || true
           grep -E '^Tennis (result diagnostic:|final validation:)' /tmp/tennis-run.log || true
