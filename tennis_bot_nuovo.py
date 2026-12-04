@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import unicodedata
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -826,6 +827,27 @@ def main():
     odds_matches = get_odds_matches(odds_key)
 
     print("Partite MoviOdds:", len(odds_matches))
+    odds_audit = Counter()
+    for row in odds_matches:
+        if not isinstance(row, dict) or row.get("in_play") is not True:
+            continue
+        odds_audit["in_play"] += 1
+        odds_audit["kickoff_present"] += bool(tennis_form.stamp(row.get("kickoff_utc")))
+        odds_audit["kickoff_estimated"] += row.get("kickoff_estimated") is True
+        odds_audit["score_present"] += bool(row.get("score"))
+        groups = row.get("group_status")
+        status = groups.get(tennis_t5.LIVE_MARKET) if isinstance(groups, dict) else None
+        if isinstance(status, dict):
+            odds_audit["market_status_present"] += 1
+            odds_audit["market_timestamp_present"] += bool(tennis_form.stamp(status.get("polled_at")))
+        quotes = row.get("quotes")
+        if isinstance(quotes, list):
+            odds_audit["with_market_67"] += any(
+                isinstance(q, dict) and str(q.get("group_id")) == tennis_t5.LIVE_MARKET for q in quotes
+            )
+    print("TENNIS_LIVE_QUOTE_BOARD:", json.dumps(odds_audit, sort_keys=True))
+    quote_checks = Counter()
+    quote_alerts = Counter()
 
     # Conta le coppie di giocatori live,
     # evitando associazioni ambigue.
@@ -942,6 +964,14 @@ def main():
             or "Torneo non indicato"
         )
 
+        # Observe both feeds from the existing batch, including previously sent matches.
+        if key and counts.get(key) == 1:
+            _, quote_reason = tennis_t5.check_live_quote(
+                odds_matches, names, first, score, match.get("scheduled_time"),
+                live_observed_at, now, name_matches,
+            )
+            quote_checks[quote_reason] += 1
+
         # Quote disponibili per questa coppia.
         info, reason = (resolve_favorite(names, state["favorites"])
                         if key and counts.get(key) == 1 else (None, "ambiguo"))
@@ -1042,8 +1072,13 @@ def main():
                 sent_at = datetime.now(UTC)
                 quote = None
                 if t1:
-                    quote = tennis_t5.live_quote(odds_matches, names, 1-fav_idx, (p1,p2),
-                                                match.get("scheduled_time"), live_observed_at, sent_at, name_matches)
+                    quote, quote_reason = tennis_t5.check_live_quote(
+                        odds_matches, names, 1 - fav_idx, score, match.get("scheduled_time"),
+                        live_observed_at, sent_at, name_matches,
+                    )
+                    quote_alerts[f"T1_{quote_reason}"] += 1
+                    if t5:
+                        quote_alerts[f"T5_{quote_reason}"] += 1
                     message += tennis_t5.telegram_label(quote) if t5 else "\n\n" + tennis_t5.quote_text(quote)
                 message_id = send_telegram(
                     token,
@@ -1088,6 +1123,8 @@ def main():
     if not dry_run:
         tennis_telegram_outcomes.print_favorite_statistics(state)
 
+    print("TENNIS_LIVE_QUOTE_CHECKS:", json.dumps(quote_checks, sort_keys=True))
+    print("TENNIS_LIVE_QUOTE_ALERTS:", json.dumps(quote_alerts, sort_keys=True))
     print("Alert rilevati:", alerts)
     print(
         "Favoriti memorizzati:",
