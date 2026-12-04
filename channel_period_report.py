@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import subprocess
 from tennis_history_report import outcome
 from tennis_t4 import STRATEGY as T4
+from tennis_t5 import quote_statistics
 
 ROME = ZoneInfo("Europe/Rome")
 SPORT = "tennis"
@@ -40,7 +41,7 @@ def report_period(mode, today):
     return (end - timedelta(days=1)).replace(day=1), end
 
 
-def summarize(state, channel, start, end):
+def summarize(state, channel, start, end, quote_rows=None):
     counts = {name: Counter() for name in STRATEGIES}
     undated = 0
     subset = Counter()
@@ -62,6 +63,8 @@ def summarize(state, channel, start, end):
         if start <= day < end:
             strategy, result, in_t5 = classify(row)
             counts.setdefault(strategy, Counter())[result] += 1
+            if strategy == "T1" and quote_rows is not None:
+                quote_rows.append(row)
             if in_t5:
                 subset[result] += 1
     return counts, subset, undated
@@ -78,7 +81,7 @@ def render_line(label, counts):
     )
 
 
-def render(mode, start, end, counts, subset, undated):
+def render(mode, start, end, counts, subset, undated, prices=None):
     title = "giornaliero" if mode == "daily" else "mensile"
     dates = start.strftime("%d/%m/%Y")
     if mode == "monthly":
@@ -88,6 +91,11 @@ def render(mode, start, end, counts, subset, undated):
     lines.extend(render_line(name, outcomes) for name, outcomes in counts.items())
     if subset:
         lines.append(render_line("di cui T5", subset))
+    for label, stats in (prices or {}).items():
+        if stats["alerts"]:
+            roi = stats["roi_pct"]
+            detail = f"{roi:+.1f}% su {stats['priced_verified']} esiti".replace(".", ",") if roi is not None else "—"
+            lines.append(f"{label} · quote live {stats['quoted']}/{stats['alerts']} · ROI simulato {detail}")
     lines.extend(["", "✅ Positivi · ❌ Negativi · ⏳ In attesa · ⚪ Neutri o non verificabili",
                   "Percentuale calcolata sui soli esiti positivi e negativi."])
     if undated:
@@ -129,7 +137,11 @@ def main():
     modes = ("daily", "monthly") if args.mode == "preview" else (args.mode,)
     for mode in modes:
         start, end = report_period(mode, today)
-        message = render(mode, start, end, *summarize(state, channel, start, end))
+        quote_rows = []
+        summary = summarize(state, channel, start, end, quote_rows)
+        prices = {"T1": quote_statistics(quote_rows),
+                  "T5": quote_statistics([r for r in quote_rows if r.get("t5_shadow") is True])}
+        message = render(mode, start, end, *summary, prices=prices)
         if args.mode != "preview":
             send_report(os.environ["TELEGRAM_BOT_TOKEN"], channel, message)
             print("Telegram: invio del report confermato.")
