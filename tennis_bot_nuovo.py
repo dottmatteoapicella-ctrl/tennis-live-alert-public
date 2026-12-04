@@ -234,7 +234,7 @@ def get_odds_matches(key):
                 ODDS_URL,
                 headers={"X-API-Key": key, "Accept": "application/json",
                          "Accept-Encoding": "gzip"},
-                params={"sport": "tennis", "groups": "83"},
+                params={"sport": "tennis", "groups": "83,67"},
                 timeout=30,
                 allow_redirects=False,
             )
@@ -943,10 +943,14 @@ def main():
                 message += suffix
                 form_text, form = tennis_form.enrich(state, match, names, now)
                 message += form_text
-                t5 = alert_type == "favorito_primo_set" and tennis_t5.eligible(info.get("odds", {}).get(info.get("favorite")), fav_idx, first) and len(p1)==2
-                t5_quote = tennis_t5.live_quote(odds_matches, names, 1-fav_idx, name_matches) if t5 else None
-                if t5:
-                    message += tennis_t5.telegram_label(t5_quote)
+                t1 = alert_type == "favorito_primo_set"
+                t5 = t1 and tennis_t5.eligible(info.get("odds", {}).get(info.get("favorite")), fav_idx, first) and len(p1)==2
+                sent_at = datetime.now(UTC)
+                quote = None
+                if t1:
+                    quote = tennis_t5.live_quote(odds_matches, names, 1-fav_idx, (p1,p2),
+                                                match.get("scheduled_time"), live_observed_at, sent_at, name_matches)
+                    message += tennis_t5.telegram_label(quote) if t5 else "\n\n" + tennis_t5.quote_text(quote)
                 message_id = send_telegram(
                     token,
                     chat_id,
@@ -962,13 +966,12 @@ def main():
                         "favorite_idx": fav_idx if alert_type == "favorito_primo_set" else None,
                         "first_set_winner_idx": first,
                         "t5_shadow": t5,
-                        "t5_live_quote": t5_quote,
-                        "t5_quote_observed_at": now.isoformat() if t5_quote is not None else None,
+                        "t1_live_quote": quote,
                         "tour": str(match.get("tour") or "").lower(),
                         "surface": str(match.get("surface") or "unknown").lower(),
                         "ranking": ranking,
                         "form": form,
-                        "created_at": now.isoformat(),
+                        "created_at": sent_at.isoformat(),
                         "finalized": False,
                     }
 

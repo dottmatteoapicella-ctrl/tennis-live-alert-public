@@ -220,8 +220,11 @@ def report(state):
     favorite_comeback_report(rows)
     deciding_set_report(rows)
     print("TENNIS_T2_LAY_SHADOW:", json.dumps(t2_lay_report(state), sort_keys=True))
-    from tennis_t5 import report as t5_report
+    from tennis_t5 import quote_statistics, report as t5_report
     print('TENNIS_T5_SHADOW:', json.dumps(t5_report(state)))
+    print("TENNIS_T1_LIVE_ODDS:", json.dumps(quote_statistics(
+        [r for r in rows if r.get("alert_type") == "favorito_primo_set"]
+    )))
     dates = []
     for r in rows:
         try:
