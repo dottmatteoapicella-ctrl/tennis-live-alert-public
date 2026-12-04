@@ -65,11 +65,20 @@ def check_live_quote(matches, names, side, scores, kickoff, score_observed_at, n
     if not isinstance(quotes, list):
         return None, "market_quotes_missing"
     prices = {}
+    rejected = set()
+    name_variant = False
     for quote in quotes:
-        if (not isinstance(quote, dict) or str(quote.get("group_id")) != LIVE_MARKET
-                or str(quote.get("group_name", "")).strip().lower() != "to win match"
-                or quote.get("phase") != "inplay" or quote.get("period")):
+        if not isinstance(quote, dict) or str(quote.get("group_id")) != LIVE_MARKET:
             continue
+        if quote.get("phase") != "inplay":
+            rejected.add("market_phase_missing" if not quote.get("phase") else "market_not_live")
+            continue
+        if quote.get("period"):
+            rejected.add("market_has_period")
+            continue
+        # The tennis group ID identifies the match-winner market; its display
+        # name can vary. The phase and period still distinguish live prices.
+        name_variant |= str(quote.get("group_name", "")).strip().lower() != "to win match"
         label = quote.get("label") or quote.get("side")
         positions = [i for i, name in enumerate(names) if isinstance(label, str) and name_matches(label, name)]
         if (len(positions) != 1 or positions[0] in prices or quote.get("suspended", False) is not False
@@ -80,12 +89,13 @@ def check_live_quote(matches, names, side, scores, kickoff, score_observed_at, n
             return None, "price_invalid"
         prices[positions[0]] = price
     if len(prices) != 2:
-        return None, "market_incomplete"
+        return None, rejected.pop() if len(rejected) == 1 else "market_incomplete"
     return {
         "odds": prices[side], "provider": "MoviOdds", "group_id": LIVE_MARKET,
         "fixture_id": str(row["id"]), "score": ",".join(f"{a}-{b}" for a, b in zip(*scores)),
         "polled_at": polled.isoformat(), "observed_at": now.isoformat(),
-    }, "verified"
+    }, "verified_name_variant" if name_variant else "verified"
+
 
 def live_quote(matches, names, side, scores, kickoff, score_observed_at, now, name_matches):
     quote, _ = check_live_quote(matches, names, side, scores, kickoff, score_observed_at, now, name_matches)
