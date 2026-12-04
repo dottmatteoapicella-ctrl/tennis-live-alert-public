@@ -77,6 +77,11 @@ def record(method, original):
                 elif response.status_code in (401, 403):
                     print("API_AUTH_WARNING:", service, "HTTP", response.status_code)
             EVENTS.append(entry)
+            if host == "moviodds.com":
+                endpoint = urlsplit(str(url)).path.strip("/")
+                kind = endpoint if endpoint in {"odds", "results"} else "other"
+                status = entry["status"] if entry["status"] is not None else "transport"
+                print("MOVIODDS_USAGE", entry["utc"], kind, status, flush=True)
             print("API_MONITOR:", json.dumps(entry, ensure_ascii=False))
     return wrapped
 
