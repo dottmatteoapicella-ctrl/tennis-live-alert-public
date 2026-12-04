@@ -495,7 +495,7 @@ def block_tennis_budget(state):
 
 
 
-def break_recovery_candidate(match, names, info):
+def break_recovery_candidate(match, names, info, *, trailing_favorite=True):
     # At an even number of games both players have served equally often.
     # A two-game deficit therefore proves exactly one net break down.
     score = score_of(match)
@@ -513,6 +513,8 @@ def break_recovery_candidate(match, names, info):
         odd = float(info["odds"][favorite])
     except (KeyError, TypeError, ValueError):
         return None
+    if not trailing_favorite:
+        side = 1 - side
     a, b = (p1[idx], p2[idx]) if side == 0 else (p2[idx], p1[idx])
     if not 1.30 <= odd <= 1.80 or b - a != 2 or b > 5 or set_winner(a, b) is not None:
         return None
@@ -557,6 +559,97 @@ def observe_break_recovery(state, live, counts, now, dry_run, token, chat_id):
         save_state(state)
         if telegram_channel.publish(state["telegram_alerts"][aid], chat_id, lambda channel, text: send_telegram(token, channel, text)):
             save_state(state)
+
+
+def publish_underdog_recovery(state, mid, record, recovered_score, now, token, chat_id):
+    aid = f"{mid}:underdog_break_recovery:{record['set_idx']}"
+    names = record["players"]
+    player = names[record["recovery_idx"]]
+    a, b = record["break_score"]
+    recovered_a, recovered_b = recovered_score
+    body = (
+        "🎾 T3 SFAVORITA · BREAK RECUPERATO\n\n"
+        f"{names[0]} vs {names[1]}\n"
+        f"Sfavorita pre-match: {player}\n"
+        f"Set {record['set_idx'] + 1} · da {a}-{b} a {recovered_a}-{recovered_b} "
+        "(sfavorita–favorita)"
+    )
+    alert = dict(
+        match_id=mid, alert_type="underdog_break_recovery", text=body,
+        created_at=now.isoformat(), players=names, finalized=True,
+        break_outcome="success", set_idx=record["set_idx"],
+    )
+    # Reserve before sending to avoid duplicate posts after an ambiguous timeout.
+    state["sent"][aid] = now.isoformat()
+    state["telegram_alerts"][aid] = alert
+    save_state(state)
+    try:
+        message_id = send_telegram(token, chat_id, body)
+        if type(message_id) is int and message_id > 0:
+            alert["message_id"] = message_id
+            save_state(state)
+        else:
+            print("Invio T3 sfavorita fallito")
+    except (requests.RequestException, ValueError):
+        print("Invio T3 sfavorita fallito")
+    if telegram_channel.publish(alert, chat_id, lambda channel, text: send_telegram(token, channel, text)):
+        save_state(state)
+    return bool(alert.get("message_id") or alert.get("channel_message_id"))
+
+
+def observe_underdog_break_recovery(state, live, counts, now, dry_run, token, chat_id):
+    from tennis_telegram_outcomes import break_result
+
+    pending = state.setdefault("underdog_break_watch", {})
+    previous = pending.copy()
+    cutoff = now - timedelta(days=2)
+    for mid, record in list(pending.items()):
+        observed_at = tennis_form.stamp(record.get("observed_at"))
+        if observed_at is None or observed_at < cutoff:
+            del pending[mid]
+
+    detected = delivered = 0
+    for match in live:
+        names = players_of(match)
+        mid = str(match.get("id") or "")
+        if not mid or not names or counts.get(pair_key(*names)) != 1:
+            continue
+        status = str(match.get("status") or "").lower()
+        outcome = str(match.get("outcome") or "").lower()
+        if (not allowed_match(match) or status in {"finished", "completed"}
+                or outcome in {"retired", "walkover", "default"}):
+            continue
+        record = pending.get(mid)
+        if record:
+            if record["players"] != list(names):
+                continue
+            result = break_result(record, match)
+            if result is None:
+                continue
+            del pending[mid]
+            if result[0] == "success":
+                aid = f"{mid}:underdog_break_recovery:{record['set_idx']}"
+                if aid not in state["sent"] and aid not in state["telegram_alerts"]:
+                    detected += 1
+                    if not dry_run:
+                        delivered += publish_underdog_recovery(
+                            state, mid, record, result[1:], now, token, chat_id,
+                        )
+
+        info, _ = resolve_favorite(names, state["favorites"])
+        candidate = break_recovery_candidate(match, names, info, trailing_favorite=False)
+        if candidate is None:
+            continue
+        side, idx, a, b, _ = candidate
+        aid = f"{mid}:underdog_break_recovery:{idx}"
+        if aid not in state["sent"] and aid not in state["telegram_alerts"]:
+            pending[mid] = dict(
+                players=list(names), set_idx=idx, recovery_idx=side,
+                break_score=[a, b], observed_at=now.isoformat(),
+            )
+    if not dry_run and pending != previous:
+        save_state(state)
+    print(f"TENNIS_T3_UNDERDOG pending={len(pending)} recovered={detected} delivered={delivered}")
 
 
 def choose_result_id(state, pending_ids, now):
@@ -815,6 +908,7 @@ def main():
     recover_results(state, live, live_key, token, chat_id, dry_run)
     import tennis_telegram_outcomes
     observe_break_recovery(state, live, counts, now, dry_run, token, chat_id)
+    observe_underdog_break_recovery(state, live, counts, now, dry_run, token, chat_id)
     alerts = 0
 
     for match in live:

@@ -30,6 +30,17 @@ class ChannelReportTest(unittest.TestCase):
         self.assertIn("Alert nel canale: 1", message)
         self.assertIn("T1" + " · 1 alert · ✅ 1 · ❌ 0", message)
 
+    def test_underdog_recovery_is_counted_as_a_confirmed_event(self):
+        start, end = report_period("daily", date(2026, 12, 4))
+        recovered = dict(
+            alert_type="underdog_break_recovery", finalized=True, break_outcome="success",
+            channel_chat_id="channel", channel_message_id=42,
+            channel_sent_at="2026-12-03T11:00:00Z",
+        )
+        totals = summarize({ALERTS_KEY: {"one": recovered}}, "channel", start, end)
+        self.assertIn("T3 sfavorita · Recuperi verificati: 1", render("daily", start, end, *totals))
+        self.assertFalse(totals[0]["T3"])
+
     @patch.dict("os.environ", {"TELEGRAM_CHANNEL_ID": "channel", "TELEGRAM_CHAT_ID": "private",
                               "TELEGRAM_BOT_TOKEN": "fake"})
     @patch("channel_period_report.send_report")

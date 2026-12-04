@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 import tennis_telegram_outcomes as outcomes
 import telegram_channel
@@ -71,6 +72,57 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(outcomes.update_from_matches(state,[match([[6,3,3],[4,6,6]])],"t","c"),1)
         self.assertIn("❌",post.call_args.kwargs["data"]["text"])
         self.assertEqual(state["telegram_alerts"]["x"]["final_sets"], [1, 2])
+
+class UnderdogBreakTests(unittest.TestCase):
+    def setUp(self):
+        self.state = {
+            "favorites": {"a|b": {"favorite": "a", "odds": {"a": 1.50, "b": 2.50}}},
+            "sent": {},
+            "telegram_alerts": {},
+        }
+        self.now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+
+    def observe(self, games, **extra):
+        from tennis_bot_nuovo import observe_underdog_break_recovery, pair_key
+
+        live = dict(match(games, "live"), tour="atp", status="live", **extra)
+        observe_underdog_break_recovery(
+            self.state, [live], {pair_key("A", "B"): 1}, self.now, False, "token", "chat",
+        )
+
+    @patch.dict("os.environ", {"TELEGRAM_CHANNEL_ID": "channel"})
+    @patch("tennis_bot_nuovo.save_state")
+    @patch("tennis_bot_nuovo.send_telegram", side_effect=[100, 101])
+    def test_sends_when_underdog_recovers_once_per_set(self, send, save):
+        self.observe([[3], [1]])
+        self.observe([[3], [2]])
+        send.assert_not_called()
+        self.observe([[3], [3]])
+        self.observe([[5], [3]])
+        self.observe([[5], [5]])
+        self.assertEqual([call.args[1] for call in send.call_args_list], ["chat", "channel"])
+        self.assertIn("Sfavorita pre-match: B", send.call_args.args[2])
+        self.assertIn("Set 1 · da 1-3 a 3-3", send.call_args.args[2])
+
+    @patch("tennis_bot_nuovo.save_state")
+    @patch("tennis_bot_nuovo.send_telegram")
+    def test_new_set_tie_is_not_recovery_of_previous_set(self, send, save):
+        self.observe([[2], [0]])
+        self.observe([[6, 0], [4, 0]])
+        send.assert_not_called()
+        self.assertFalse(self.state["underdog_break_watch"])
+
+    @patch.dict("os.environ", {"TELEGRAM_CHANNEL_ID": ""})
+    @patch("tennis_bot_nuovo.save_state")
+    @patch("tennis_bot_nuovo.send_telegram", return_value=100)
+    def test_first_player_can_be_underdog_and_recovery_can_be_verified_after_set(self, send, save):
+        self.state["favorites"]["a|b"] = {"favorite": "b", "odds": {"a": 2.50, "b": 1.50}}
+        self.observe([[1], [3]])
+        self.observe([[6, 0], [4, 0]])
+        send.assert_called_once()
+        self.assertIn("Sfavorita pre-match: A", send.call_args.args[2])
+        self.assertIn("Set 1 · da 1-3 a 6-4", send.call_args.args[2])
+
 
 if __name__ == "__main__":
     unittest.main()
