@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/tennis-nuovo.yml'
+      - 'tennis_t5.py'
 permissions:
   contents: read
 concurrency:
