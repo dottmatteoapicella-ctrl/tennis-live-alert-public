@@ -5,7 +5,17 @@ on:
       timezone: Europe/Rome
     - cron: '0 9 1 * *'
       timezone: Europe/Rome
+  workflow_run:
+    workflows: ['Tennis Live Alert']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      report_kind:
+        description: Tipo di report da eseguire
+        type: choice
+        options: [preview, daily, monthly]
+        default: preview
   push:
     branches: [main]
     paths:
@@ -18,16 +28,81 @@ concurrency:
   cancel-in-progress: false
 jobs:
   report:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+          (contains(github.event.workflow_run.run_started_at, 'T06:') ||
+            contains(github.event.workflow_run.run_started_at, 'T07:') ||
+            contains(github.event.workflow_run.run_started_at, 'T08:') ||
+            contains(github.event.workflow_run.run_started_at, 'T09:') ||
+            contains(github.event.workflow_run.run_started_at, 'T10:'))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+
+      - name: Determina il periodo da inviare
+        id: plan
+        env:
+          REPORT_EVENT: ${{ github.event_name }}
+          REPORT_CRON: ${{ github.event.schedule }}
+          REQUESTED_KIND: ${{ inputs.report_kind }}
+          TZ: Europe/Rome
+        run: |
+          set -euo pipefail
+          read -r day month day_of_month time < <(date '+%F %Y-%m %d %H%M')
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          echo "month=$month" >> "$GITHUB_OUTPUT"
+
+          if [[ "$REPORT_EVENT" == 'workflow_run' ]]; then
+            if [[ "$time" < '0815' || "$time" > '1159' ]]; then
+              exit 0
+            fi
+            echo "daily=true" >> "$GITHUB_OUTPUT"
+            if [[ "$day_of_month" == '01' && "$time" > '0859' ]]; then
+              echo "monthly=true" >> "$GITHUB_OUTPUT"
+            fi
+          elif [[ "$REPORT_EVENT" == 'schedule' && "$GITHUB_RUN_ATTEMPT" == '1' ]]; then
+            case "$REPORT_CRON" in
+              '15 8 * * *') echo "daily=true" >> "$GITHUB_OUTPUT" ;;
+              '0 9 1 * *') echo "monthly=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "::error::Schedulazione report non riconosciuta."; exit 1 ;;
+            esac
+          elif [[ "$REPORT_EVENT" == 'workflow_dispatch' && "$GITHUB_RUN_ATTEMPT" == '1' ]]; then
+            case "$REQUESTED_KIND" in
+              daily) echo "daily=true" >> "$GITHUB_OUTPUT" ;;
+              monthly) echo "monthly=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "preview=true" >> "$GITHUB_OUTPUT" ;;
+            esac
+          else
+            echo "preview=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Controlla ricevuta giornaliera
+        id: daily
+        if: steps.plan.outputs.daily == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .report-receipts/daily
+          key: telegram-report-daily-v1-${{ steps.plan.outputs.day }}
+
+      - name: Controlla ricevuta mensile
+        id: monthly
+        if: steps.plan.outputs.monthly == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .report-receipts/monthly
+          key: telegram-report-monthly-v1-${{ steps.plan.outputs.month }}
       - uses: actions/checkout@v4
+        if: steps.plan.outputs.preview == 'true' || (steps.plan.outputs.daily == 'true' && steps.daily.outputs.cache-hit != 'true') || (steps.plan.outputs.monthly == 'true' && steps.monthly.outputs.cache-hit != 'true')
       - uses: actions/setup-python@v5
+        if: steps.plan.outputs.preview == 'true' || (steps.plan.outputs.daily == 'true' && steps.daily.outputs.cache-hit != 'true') || (steps.plan.outputs.monthly == 'true' && steps.monthly.outputs.cache-hit != 'true')
         with:
           python-version: '3.11'
       - run: python -m pip install requests
+        if: steps.plan.outputs.preview == 'true' || (steps.plan.outputs.daily == 'true' && steps.daily.outputs.cache-hit != 'true') || (steps.plan.outputs.monthly == 'true' && steps.monthly.outputs.cache-hit != 'true')
       - name: Ripristina archivio cifrato
+        if: steps.plan.outputs.preview == 'true' || (steps.plan.outputs.daily == 'true' && steps.daily.outputs.cache-hit != 'true') || (steps.plan.outputs.monthly == 'true' && steps.monthly.outputs.cache-hit != 'true')
         uses: actions/cache/restore@v4
         with:
           path: tennis-state.enc
@@ -35,20 +110,47 @@ jobs:
           restore-keys: tennis-encrypted-v1-
           fail-on-cache-miss: true
       - name: Genera report
+        id: report
+        if: steps.plan.outputs.preview == 'true' || (steps.plan.outputs.daily == 'true' && steps.daily.outputs.cache-hit != 'true') || (steps.plan.outputs.monthly == 'true' && steps.monthly.outputs.cache-hit != 'true')
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
-          REPORT_EVENT: ${{ github.event_name }}
-          REPORT_CRON: ${{ github.event.schedule }}
+          PREVIEW: ${{ steps.plan.outputs.preview }}
+          SEND_DAILY: ${{ steps.plan.outputs.daily == 'true' && steps.daily.outputs.cache-hit != 'true' }}
+          SEND_MONTHLY: ${{ steps.plan.outputs.monthly == 'true' && steps.monthly.outputs.cache-hit != 'true' }}
+          TZ: Europe/Rome
+          PLANNED_DAY: ${{ steps.plan.outputs.day }}
         run: |
           set -euo pipefail
-          mode=preview
-          if [[ "$REPORT_EVENT" == schedule && "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
-            case "$REPORT_CRON" in
-              '15 8 * * *') mode=daily ;;
-              '0 9 1 * *') mode=monthly ;;
-              *) echo "::error::Schedulazione report non riconosciuta."; exit 1 ;;
-            esac
+          if [[ "$(date +%F)" != "$PLANNED_DAY" ]]; then
+            echo "::error::La data del report è cambiata durante l'esecuzione."
+            exit 1
           fi
-          python channel_period_report.py "$mode"
+          report=(python channel_period_report.py)
+          if [[ "$PREVIEW" == 'true' ]]; then
+            "${report[@]}" preview
+            exit 0
+          fi
+          for kind in daily monthly; do
+            if [[ "$kind" == 'daily' && "$SEND_DAILY" != 'true' ]] ||
+               [[ "$kind" == 'monthly' && "$SEND_MONTHLY" != 'true' ]]; then
+              continue
+            fi
+            "${report[@]}" "$kind"
+            mkdir -p .report-receipts
+            printf '%s\n' "$PLANNED_DAY" > ".report-receipts/$kind"
+            echo "$kind=true" >> "$GITHUB_OUTPUT"
+          done
+      - name: Salva ricevuta giornaliera
+        if: always() && steps.report.outputs.daily == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .report-receipts/daily
+          key: telegram-report-daily-v1-${{ steps.plan.outputs.day }}
+      - name: Salva ricevuta mensile
+        if: always() && steps.report.outputs.monthly == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .report-receipts/monthly
+          key: telegram-report-monthly-v1-${{ steps.plan.outputs.month }}
